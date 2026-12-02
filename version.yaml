@@ -1,5 +1,5 @@
-run: false
-version: '3-alpha.5'
+run: true
+version: '3-alpha.6'
 description: |
   Dev 1:
   - Full engine rewrite:
@@ -89,3 +89,5 @@ description: |
   - Added new colors to `ascii_colors`
   Alpha 5:
   - Added configloader
+  Alpha 6:
+  - Publish the current MapRes v3 API used by HungerCore datamaps
