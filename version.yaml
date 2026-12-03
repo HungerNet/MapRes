@@ -1,5 +1,5 @@
 run: true
-version: '3-beta.1'
+version: '3-beta.2'
 description: |
   - Fixed resolver caching, override layering, and datamap class registration
   - Added path-aware config validation, atomic saves, and mutation checks
