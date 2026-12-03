@@ -9,7 +9,7 @@ class EvaluationError(MapResError):
 
 
 class Evaluator:
-    def __init__(self, layerstack, ctx=None, missing_key_mode: str = 'error'):
+    def __init__(self, layerstack, ctx=None, missing_key_mode: str = 'error', recursive_resolution: bool = True):
         '''
         layerstack: LayerStack instance
         ctx:        dict used as highest-priority map
@@ -23,6 +23,7 @@ class Evaluator:
         self.ctx = ctx or {}
         self._seen = set()  # cycle detection
         self.missing_key_mode = missing_key_mode
+        self.recursive_resolution = recursive_resolution
 
     # public api
     def evaluate(self, node):
@@ -45,10 +46,16 @@ class Evaluator:
         raise EvaluationError(f'Unknown AST node: {node}')
 
     # re-resolve
-    def _re_resolve(self, text: str) -> str:
-        tokens = Tokenizer(text).tokenize()
+    def _re_resolve(self, text: str, syntaxes) -> str:
+        tokens = Tokenizer(text, syntaxes=syntaxes).tokenize()
         ast = Parser(tokens).parse()
-        return self.evaluate(ast)
+        evaluator = Evaluator(
+            self.layerstack,
+            self.ctx,
+            missing_key_mode=self.missing_key_mode,
+            recursive_resolution=False,
+        )
+        return evaluator.evaluate(ast)
 
     # template
     def _eval_template(self, node: TemplateNode):
@@ -56,6 +63,9 @@ class Evaluator:
         for child in node.children:
             parts.append(self._eval(child))
         out = ''.join(parts)
+
+        if not self.recursive_resolution:
+            return out
 
         # per-map recursion (syntax-scoped)
         recursive_maps = [
@@ -67,12 +77,18 @@ class Evaluator:
             return out
 
         max_depth = max(getattr(m, '__max_depth__', 10) for m in recursive_maps)
+        resolution_syntaxes = {
+            getattr(map_, '__syntax__', None)
+            for map_ in self.layerstack.all_maps()
+        }
+        if None in resolution_syntaxes:
+            resolution_syntaxes = None
 
         seen = set()
         depth = 0
 
         while depth < max_depth:
-            new_out = self._re_resolve(out)
+            new_out = self._re_resolve(out, resolution_syntaxes)
 
             if new_out == out:
                 break

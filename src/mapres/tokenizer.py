@@ -33,11 +33,15 @@ class Token:
 
 
 class Tokenizer:
-    def __init__(self, text: str):
+    def __init__(self, text: str, syntaxes=None):
         self.text = text
         self.i = 0
         self.n = len(text)
         self.tokens: list[Token] = []
+        self.syntaxes = None if syntaxes is None else set(syntaxes)
+
+    def _syntax_enabled(self, syntax: str) -> bool:
+        return self.syntaxes is None or syntax in self.syntaxes
 
     def peek(self, k: int = 0) -> str:
         idx = self.i + k
@@ -66,29 +70,29 @@ class Tokenizer:
             ch = self.peek()
 
             # escapes
-            if self.match(r'\:'):
+            if self._syntax_enabled('colons') and self.match(r'\:'):
                 buf.append(':'); self.advance(2); continue
-            if self.match(r'\<'):
+            if self._syntax_enabled('angles') and self.match(r'\<'):
                 buf.append('<'); self.advance(2); continue
-            if self.match(r'\>'):
+            if self._syntax_enabled('angles') and self.match(r'\>'):
                 buf.append('>'); self.advance(2); continue
-            if self.match(r'\%'):
+            if self._syntax_enabled('percents') and self.match(r'\%'):
                 buf.append('%'); self.advance(2); continue
-            if self.match(r'\$'):
+            if self._syntax_enabled('dollars') and self.match(r'\$'):
                 buf.append('$'); self.advance(2); continue
-            if self.match(r'\{'):
+            if self._syntax_enabled('braces') and self.match(r'\{'):
                 buf.append('{'); self.advance(2); continue
-            if self.match(r'\}'):
+            if self._syntax_enabled('braces') and self.match(r'\}'):
                 buf.append('}'); self.advance(2); continue
-            if self.match(r'\|'):
+            if self._syntax_enabled('pipes') and self.match(r'\|'):
                 buf.append('|'); self.advance(2); continue
-            if self.match(r'\('):
+            if (self.syntaxes is None or self.syntaxes) and self.match(r'\('):
                 buf.append('('); self.advance(2); continue
-            if self.match(r'\)'):
+            if (self.syntaxes is None or self.syntaxes) and self.match(r'\)'):
                 buf.append(')'); self.advance(2); continue
 
             # --- {{IDENT}} ---
-            if self.match('{{'):
+            if self._syntax_enabled('braces') and self.match('{{'):
                 flush_text()
                 start = self.i
                 self.advance(2)
@@ -117,7 +121,7 @@ class Tokenizer:
                 continue
 
             # --- ${IDENT} ---
-            if self.match('${'):
+            if self._syntax_enabled('dollars') and self.match('${'):
                 flush_text()
                 start = self.i
                 self.advance(2)
@@ -144,7 +148,7 @@ class Tokenizer:
                 continue
 
             # --- $(IDENT) ---
-            if self.match('$('):
+            if self._syntax_enabled('paren_dollars') and self.match('$('):
                 flush_text()
                 start = self.i
                 self.advance(2)
@@ -161,7 +165,7 @@ class Tokenizer:
                 continue
 
             # --- <IDENT> ---
-            if ch == '<':
+            if self._syntax_enabled('angles') and ch == '<':
                 flush_text()
                 start = self.i
                 self.advance()
@@ -188,7 +192,7 @@ class Tokenizer:
                 continue
 
             # --- |IDENT| ---
-            if ch == '|':
+            if self._syntax_enabled('pipes') and ch == '|':
                 flush_text()
                 start = self.i
                 self.advance()
@@ -215,7 +219,7 @@ class Tokenizer:
                 continue
 
             # --- %IDENT% ---
-            if ch == '%':
+            if self._syntax_enabled('percents') and ch == '%':
                 flush_text()
                 start = self.i
                 self.advance()
@@ -242,7 +246,7 @@ class Tokenizer:
                 continue
 
             # --- :IDENT: ---
-            if ch == ':':
+            if self._syntax_enabled('colons') and ch == ':':
                 flush_text()
                 start = self.i
                 self.advance()
