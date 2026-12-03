@@ -1,4 +1,5 @@
 from enum import Enum, auto
+from typing import Optional
 
 
 class TokenType(Enum):
@@ -279,7 +280,7 @@ class Tokenizer:
         flush_text()
         return self.tokens
 
-    def _read_ident(self) -> str | None:
+    def _read_ident(self) -> Optional[str]:
         start = self.i
         ch = self.peek()
         if not ch or not ch.isalnum():

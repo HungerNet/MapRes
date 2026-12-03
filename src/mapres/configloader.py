@@ -1,15 +1,28 @@
 import os
 import importlib
+import stat
+import tempfile
 from copy import deepcopy
 from collections.abc import Mapping
 from dataclasses import fields
 from io import StringIO
+from typing import Any, Optional, Union, get_args, get_origin, get_type_hints
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.error import CommentMark
 from ruamel.yaml.scalarstring import ScalarString
 from ruamel.yaml.tokens import CommentToken
+from .exceptions import ConfigValidationError
+
+
+_MISSING = object()
+_UNION_ORIGINS = [Union]
+try:
+    import types
+    _UNION_ORIGINS.append(types.UnionType)
+except AttributeError:
+    pass
 
 
 # yaml helpers
@@ -26,15 +39,15 @@ def _yaml():
     return yaml
 
 
-def deep_get(data: dict, path: str):
+def deep_get(data: dict, path: str, default=None):
     '''Resolve dotted YAML paths like 'server.port'.'''
     cur = data
     for part in path.split('.'):
         if not isinstance(cur, Mapping):
-            return None
-        cur = cur.get(part)
-        if cur is None:
-            return None
+            return default
+        if part not in cur:
+            return default
+        cur = cur[part]
     return cur
 
 
@@ -55,25 +68,120 @@ def merge_dicts(defaults: dict, overrides: dict) -> dict:
     return merged
 
 
-def convert_value(value, annotation):
-    '''Convert YAML values to the dataclass field type.'''
-    try:
-        if annotation is int:
-            return int(value)
-        if annotation is float:
-            return float(value)
-        if annotation is bool:
-            if isinstance(value, str):
-                normalized = value.strip().lower()
-                if normalized in ('true', 'yes', 'on', '1'):
-                    return True
-                if normalized in ('false', 'no', 'off', '0'):
-                    return False
+def _type_name(annotation):
+    return getattr(annotation, '__name__', str(annotation))
+
+
+def _validation_error(path, annotation, value, reason=None):
+    if reason:
+        return ConfigValidationError(path, _type_name(annotation), value, reason)
+    return ConfigValidationError(path, _type_name(annotation), value)
+
+
+def _is_exact_type(value, annotation):
+    return isinstance(annotation, type) and type(value) is annotation
+
+
+def _allows_none(annotation):
+    return annotation is type(None) or (
+        get_origin(annotation) in _UNION_ORIGINS and type(None) in get_args(annotation)
+    )
+
+
+def convert_value(value, annotation, path='<value>'):
+    '''Convert and validate a YAML value against its dataclass annotation.'''
+    origin = get_origin(annotation)
+    args = get_args(annotation)
+
+    if annotation is Any or annotation is object:
+        return value
+
+    if origin in _UNION_ORIGINS:
+        if value is None and type(None) in args:
+            return None
+        for option in args:
+            if _is_exact_type(value, option):
                 return value
-            return bool(value)
-    except Exception:
-        pass
-    return value
+        for option in args:
+            if option is type(None):
+                continue
+            try:
+                return convert_value(value, option, path)
+            except ConfigValidationError:
+                continue
+        raise _validation_error(path, annotation, value, 'did not match any allowed type')
+
+    if value is None:
+        if annotation is type(None):
+            return None
+        raise _validation_error(path, annotation, value)
+
+    if origin is list or annotation is list:
+        if not isinstance(value, list):
+            raise _validation_error(path, annotation, value)
+        if not args:
+            return value
+        converted = [convert_value(item, args[0], f'{path}[{index}]') for index, item in enumerate(value)]
+        if converted == list(value):
+            return value
+        result = deepcopy(value)
+        result[:] = converted
+        return result
+
+    if origin is dict or annotation is dict:
+        if not isinstance(value, Mapping):
+            raise _validation_error(path, annotation, value)
+        if len(args) < 2:
+            return value
+        return {
+            convert_value(key, args[0], f'{path}.<key>'):
+            convert_value(item, args[1], f'{path}.{key}')
+            for key, item in value.items()
+        }
+
+    if annotation is bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in ('true', 'yes', 'on', '1'):
+                return True
+            if normalized in ('false', 'no', 'off', '0'):
+                return False
+        raise _validation_error(path, annotation, value)
+
+    if annotation is int:
+        if isinstance(value, bool):
+            raise _validation_error(path, annotation, value)
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str):
+            try:
+                return int(value)
+            except ValueError:
+                pass
+        raise _validation_error(path, annotation, value)
+
+    if annotation is float:
+        if isinstance(value, bool):
+            raise _validation_error(path, annotation, value)
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, str):
+            try:
+                return float(value)
+            except ValueError:
+                pass
+        raise _validation_error(path, annotation, value)
+
+    if annotation is str:
+        if isinstance(value, str):
+            return value
+        raise _validation_error(path, annotation, value)
+
+    if isinstance(annotation, type) and isinstance(value, annotation):
+        return value
+    raise _validation_error(path, annotation, value)
 
 
 # raw namespace
@@ -114,7 +222,7 @@ class RawNamespace:
 
 
 class ConfigEditor:
-    def __init__(self, config, schema, document, runtime_path):
+    def __init__(self, config, schema, document, runtime_path, annotations):
         self.config = config
         self.schema = schema
         self.document = document
@@ -125,6 +233,11 @@ class ConfigEditor:
             if field.init and not field.name.startswith('__') and isinstance(field.default, str)
         }
         self.path_fields = {path: name for name, path in self.field_paths.items()}
+        self.field_types = {
+            field.name: annotations.get(field.name, field.type)
+            for field in fields(schema)
+            if field.init and not field.name.startswith('__') and isinstance(field.default, str)
+        }
 
     def _parts(self, path):
         if not isinstance(path, str) or not path or any(not part for part in path.split('.')):
@@ -159,10 +272,12 @@ class ConfigEditor:
 
     def _set(self, path, value, create=False):
         parent, key = self._parent(path, create=create)
+        field_name = self.path_fields.get(path)
+        if field_name:
+            value = convert_value(value, self.field_types[field_name], path)
         if key in parent and isinstance(parent[key], ScalarString) and isinstance(value, str):
             value = type(parent[key])(value)
         parent[key] = value
-        field_name = self.path_fields.get(path)
         if field_name:
             object.__setattr__(self.config, field_name, value)
         return value
@@ -226,12 +341,16 @@ class ConfigEditor:
         return self._set(path, value)
 
     def add_key(self, path, value, comment=None, blank_lines_before=0, blank_lines_after=0):
+        self._validate_blank_lines(blank_lines_before, blank_lines_after)
         parent, key = self._parent(path)
         if key in parent:
             raise KeyError(f'Config key already exists: {path}')
+        field_name = self.path_fields.get(path)
+        if field_name:
+            value = convert_value(value, self.field_types[field_name], path)
         parent[key] = value
         if comment is not None:
-            self._comment(parent, key, comment, blank_lines_before)
+            self._comment(parent, key, comment, blank_lines_before, blank_lines_after)
         else:
             self._blank_lines_before(parent, key, blank_lines_before)
         self._blank_lines_after(parent, key, blank_lines_after)
@@ -244,11 +363,15 @@ class ConfigEditor:
         self, path, value, before=None, after=None, comment=None,
         blank_lines_before=0, blank_lines_after=0,
     ):
+        self._validate_blank_lines(blank_lines_before, blank_lines_after)
         if (before is None) == (after is None):
             raise ValueError('Provide exactly one of before or after')
         parent, key = self._parent(path)
         if key in parent:
             raise KeyError(f'Config key already exists: {path}')
+        field_name = self.path_fields.get(path)
+        if field_name:
+            value = convert_value(value, self.field_types[field_name], path)
         anchor = before if before is not None else after
         anchor_parent, anchor_key = self._parent(anchor)
         if parent is not anchor_parent or anchor_key not in parent:
@@ -257,7 +380,7 @@ class ConfigEditor:
         position = keys.index(anchor_key) + (1 if after is not None else 0)
         parent.insert(position, key, value)
         if comment is not None:
-            self._comment(parent, key, comment, blank_lines_before)
+            self._comment(parent, key, comment, blank_lines_before, blank_lines_after)
         else:
             self._blank_lines_before(parent, key, blank_lines_before)
         self._blank_lines_after(parent, key, blank_lines_after)
@@ -347,20 +470,50 @@ class ConfigEditor:
         raise KeyError(f'Comment not found for: {path}')
 
     def save(self):
+        updates = []
         for field_name, path in self.field_paths.items():
             if path and hasattr(self.config, field_name):
                 value = getattr(self.config, field_name)
+                annotation = self.field_types[field_name]
+                if value is None and not _allows_none(annotation):
+                    raise ConfigValidationError(
+                        path, _type_name(annotation), value, 'missing required value'
+                    )
                 if self._exists(path) or value is not None:
-                    self._set(path, value, create=True)
+                    updates.append((path, value))
+        for path, value in updates:
+            self._set(path, value, create=True)
         stream = StringIO()
         _yaml().dump(self.document, stream)
-        with open(self.runtime_path, 'w') as config_file:
-            config_file.write(stream.getvalue())
+        directory = os.path.dirname(self.runtime_path)
+        existing_mode = None
+        try:
+            existing_mode = stat.S_IMODE(os.stat(self.runtime_path).st_mode)
+        except FileNotFoundError:
+            pass
+
+        descriptor, temporary_path = tempfile.mkstemp(
+            prefix='.mapres-', suffix='.yaml', dir=directory
+        )
+        try:
+            with os.fdopen(descriptor, 'w', encoding='utf-8') as config_file:
+                config_file.write(stream.getvalue())
+                config_file.flush()
+                os.fsync(config_file.fileno())
+            if existing_mode is not None:
+                os.chmod(temporary_path, existing_mode)
+            os.replace(temporary_path, self.runtime_path)
+        except Exception:
+            try:
+                os.unlink(temporary_path)
+            except FileNotFoundError:
+                pass
+            raise
         return self.runtime_path
 
 
 # main loader
-def loadConfig(schema, runtime_path: str | None = None):
+def loadConfig(schema, runtime_path: Optional[str] = None):
     '''
     Loads a config dataclass using:
     - schema.__user_config_path__ for runtime file
@@ -406,26 +559,40 @@ def loadConfig(schema, runtime_path: str | None = None):
 
     # 6. Map YAML → dataclass fields
     mode = getattr(schema, '__mode__', None)
+    try:
+        annotations = get_type_hints(schema)
+    except (NameError, TypeError):
+        annotations = {}
 
     for f in fields(schema):
-        if f.name.startswith('__'):
+        if f.name.startswith('__') or not f.init:
             continue
 
         yaml_path = f.default
-        yaml_value = None
+        annotation = annotations.get(f.name, f.type)
+        yaml_value = _MISSING
 
         # mode='config': default string = YAML path
         if mode == 'config' and isinstance(yaml_path, str):
-            yaml_value = deep_get(raw, yaml_path)
+            yaml_value = deep_get(raw, yaml_path, _MISSING)
 
-        if yaml_value is not None:
-            values[f.name] = convert_value(yaml_value, f.type)
+        if yaml_value is not _MISSING:
+            values[f.name] = convert_value(yaml_value, annotation, yaml_path)
         else:
             # fallback from fallback class
             if fallbacks and hasattr(fallbacks, f.name):
-                values[f.name] = getattr(fallbacks, f.name)
-            else:
+                values[f.name] = convert_value(
+                    getattr(fallbacks, f.name), annotation, yaml_path
+                )
+            elif _allows_none(annotation):
                 values[f.name] = None
+            else:
+                raise ConfigValidationError(
+                    yaml_path,
+                    _type_name(annotation),
+                    None,
+                    'missing required value',
+                )
 
     # 7. Build config instance
     config = schema(**values)
@@ -435,6 +602,7 @@ def loadConfig(schema, runtime_path: str | None = None):
 
     # 9. Attach raw YAML namespace
     config.raw = RawNamespace(raw, schema)
-    config._config_editor = ConfigEditor(config, schema, raw, abs_runtime)
+    config._config_editor = ConfigEditor(config, schema, raw, abs_runtime, annotations)
+    config._config_editor = ConfigEditor(config, schema, raw, abs_runtime, annotations)
 
     return config

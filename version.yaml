@@ -1,4 +1,6 @@
 run: true
-version: '3-alpha.11'
+version: '3-beta.1'
 description: |
-  Added more config file management utilites
+  - Fixed resolver caching, override layering, and datamap class registration
+  - Added path-aware config validation, atomic saves, and mutation checks
+  - Fixed config editing spacing and preserved Python 3.9 compatibility

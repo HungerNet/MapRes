@@ -4,6 +4,7 @@ from .evaluator import Evaluator
 from .layers import LayerStack
 from .cache import LRUCache
 from .exceptions import MapResError
+from collections.abc import Mapping
 
 
 class MapResolver:
@@ -43,17 +44,19 @@ class MapResolver:
         '''
 
         try:
+            layerstack = self._build_layerstack(extra_maps, override_maps)
+
             # caching
             cache_key = None
             if self.cache_enabled:
-                cache_key = (text, tuple(sorted(ctx.items())))
-                cached = self.cache.get(cache_key)
-                if cached is not None:
-                    return cached
+                map_signature = self._cache_map_signature(layerstack)
+                if map_signature is not None:
+                    cache_key = (text, self._freeze(ctx), map_signature)
+                    cached = self.cache.get(cache_key)
+                    if cached is not None:
+                        return cached
 
             # build working layerstack
-            layerstack = self._build_layerstack(extra_maps, override_maps)
-
             # determine missing-key mode
             missing_mode = self._resolve_missing_key_mode(layerstack)
 
@@ -81,6 +84,55 @@ class MapResolver:
             # wrap any other exception
             raise MapResError(f'Resolver error: {exc}') from exc
 
+    def _freeze(self, value):
+        if isinstance(value, Mapping):
+            items = []
+            for key, item in value.items():
+                frozen_key = self._freeze(key)
+                frozen_item = self._freeze(item)
+                if frozen_key is None or frozen_item is None:
+                    return None
+                items.append((frozen_key, frozen_item))
+            return ('mapping', tuple(sorted(items, key=repr)))
+        if isinstance(value, (list, tuple)):
+            items = tuple(self._freeze(item) for item in value)
+            if any(item is None for item in items):
+                return None
+            return (type(value).__name__, items)
+        if isinstance(value, (set, frozenset)):
+            items = tuple(self._freeze(item) for item in value)
+            if any(item is None for item in items):
+                return None
+            return (type(value).__name__, tuple(sorted(items, key=repr)))
+        if value is None:
+            return ('NoneType',)
+        if type(value) in (str, int, float, bool, bytes):
+            return (type(value).__qualname__, value)
+        return None
+
+    def _cache_map_signature(self, layerstack):
+        signature = []
+        for map_ in layerstack.all_maps():
+            if getattr(map_, '__mode__', None) == 'dynamic':
+                return None
+            if hasattr(map_, 'as_map'):
+                data = map_.as_map()
+            elif isinstance(map_, Mapping):
+                data = map_
+            else:
+                return None
+            metadata = (
+                getattr(map_, '__syntax__', None),
+                getattr(map_, '__missing_key__', None),
+                getattr(map_, '__recursive__', None),
+                getattr(map_, '__max_depth__', None),
+            )
+            frozen_data = self._freeze(data)
+            if frozen_data is None:
+                return None
+            signature.append((metadata, frozen_data))
+        return tuple(signature)
+
     # layerstack building
     def _build_layerstack(self, extra_maps, override_maps):
         '''
@@ -91,14 +143,14 @@ class MapResolver:
             - normal layers (existing priorities)
         '''
 
-        if override_maps is not None:
-            temp = LayerStack()
-            temp.add_layer(override_maps, priority=0)
-            return temp
-
-        if extra_maps is not None:
+        if override_maps is not None or extra_maps is not None:
             temp = self.layers.clone()
-            temp.add_layer(extra_maps, priority=999)
+            priorities = [layer.priority for layer in temp.layers]
+            if override_maps is not None:
+                temp.add_layer(override_maps, priority=min(priorities, default=0) - 1)
+            if extra_maps is not None:
+                priorities = [layer.priority for layer in temp.layers]
+                temp.add_layer(extra_maps, priority=max(priorities, default=0) + 1)
             return temp
 
         return self.layers
@@ -139,13 +191,6 @@ def setGlobalMaps(*maps, priority=0):
             flat.append(m)
 
     for m in flat:
-        # instantiate classes
-        if isinstance(m, type):
-            try:
-                m = m()
-            except TypeError:
-                pass
-
         _DEFAULT_RESOLVER.layers.add_layer(m, priority=priority)
 
 

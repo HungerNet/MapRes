@@ -11,6 +11,7 @@ from .resolver import MapResolver, res, rprint, setGlobalMaps
 from .datamap import DataMap, datamap, syntax
 from .layers import Layer, LayerStack
 from .configloader import loadConfig
+from .exceptions import ConfigValidationError
 
 # maps
 from .maps.color import ColorMap, ascii_colors, mc_colors, strip_colors
@@ -43,6 +44,8 @@ __all__ = [
     'Layer',
     'LayerStack',
     'setGlobalMaps',
+    'loadConfig',
+    'ConfigValidationError',
 
     # utils
     'rprint',

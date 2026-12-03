@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from typing import Optional
 from zoneinfo import ZoneInfo
 from mapres.datamap import datamap
 
@@ -14,22 +15,22 @@ def safe_zoneinfo(tz: str):
 class TimeMap:
     _default_tz = safe_zoneinfo("America/Chicago")
 
-    hh: str | None = None
-    h: str | None = None
-    h12: str | None = None
-    hh12: str | None = None
-    ampm: str | None = None
-    mm: str | None = None
-    m: str | None = None
-    ss: str | None = None
-    s: str | None = None
-    ms: str | None = None
-    YYYY: str | None = None
-    MM: str | None = None
-    DD: str | None = None
-    weekday: str | None = None
+    hh: Optional[str] = None
+    h: Optional[str] = None
+    h12: Optional[str] = None
+    hh12: Optional[str] = None
+    ampm: Optional[str] = None
+    mm: Optional[str] = None
+    m: Optional[str] = None
+    ss: Optional[str] = None
+    s: Optional[str] = None
+    ms: Optional[str] = None
+    YYYY: Optional[str] = None
+    MM: Optional[str] = None
+    DD: Optional[str] = None
+    weekday: Optional[str] = None
 
-    def __init__(self, tz: str | None = None):
+    def __init__(self, tz: Optional[str] = None):
         self.TZ = safe_zoneinfo(tz) if tz else self._default_tz
 
     @property

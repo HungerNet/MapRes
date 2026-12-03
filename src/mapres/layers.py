@@ -30,10 +30,9 @@ class LayerStack:
         maps: datamap instance, datamap class, or dict
         priority: lower = earlier lookup
         """
-        layer = Layer(
-            maps=[maps] if not isinstance(maps, list) else maps,
-            priority=priority
-        )
+        maps = list(maps) if isinstance(maps, (list, tuple)) else [maps]
+        maps = [map_() if isinstance(map_, type) else map_ for map_ in maps]
+        layer = Layer(maps=maps, priority=priority)
         self.layers.append(layer)
         self.layers.sort(key=lambda l: l.priority)
 

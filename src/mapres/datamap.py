@@ -1,4 +1,5 @@
 from dataclasses import dataclass, fields, is_dataclass
+from typing import Optional
 
 # syntax identifiers
 class syntax:
@@ -34,7 +35,7 @@ class DataMap:
         - 'callable': map exposes callable methods for nested calls
     '''
     __syntax__: str = None
-    __mode__: str | None = None  # 'dynamic', 'config', 'callable', or None
+    __mode__: Optional[str] = None  # 'dynamic', 'config', 'callable', or None
     __missing_key__: str = 'error'  # 'error', 'silent', 'placeholder', or 'raw'
     __recursive__: bool = False
     __max_depth__: int = 10

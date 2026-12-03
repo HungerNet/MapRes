@@ -1,5 +1,6 @@
 from .tokenizer import TokenType, Token
 from .ast import TemplateNode, TextNode, IdentNode, CallNode, Node
+from typing import Optional
 
 
 class ParserError(Exception):
@@ -12,7 +13,7 @@ class Parser:
         self.i = 0
         self.n = len(tokens)
 
-    def peek(self, k: int = 0) -> Token | None:
+    def peek(self, k: int = 0) -> Optional[Token]:
         idx = self.i + k
         return self.tokens[idx] if idx < self.n else None
 
