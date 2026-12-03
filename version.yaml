@@ -94,3 +94,5 @@ description: |
   Alpha 7:
   - Fixed datamap instantiation bug
   - Updated workflow to auto-bump build version on release
+  Alpha 8:
+  - Improve configloader
