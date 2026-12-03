@@ -39,6 +39,50 @@ class DataMap:
     __recursive__: bool = False
     __max_depth__: int = 10
 
+    def _get_config_editor(self):
+        editor = getattr(self, '_config_editor', None)
+        if editor is None:
+            raise TypeError('Config editing methods are only available on loaded config datamaps')
+        return editor
+
+    def updateKey(self, path, value):
+        return self._get_config_editor().update_key(path, value)
+
+    def addKey(self, path, value, *, comment=None, blank_lines_before=0, blank_lines_after=0):
+        return self._get_config_editor().add_key(
+            path, value, comment, blank_lines_before, blank_lines_after
+        )
+
+    def insertKey(
+        self, path, value, *, before=None, after=None, comment=None,
+        blank_lines_before=0, blank_lines_after=0,
+    ):
+        return self._get_config_editor().insert_key(
+            path, value, before, after, comment, blank_lines_before, blank_lines_after
+        )
+
+    def removeKey(self, path):
+        return self._get_config_editor().remove_key(path)
+
+    def addComment(self, path, text, *, blank_lines_before=0, blank_lines_after=0):
+        return self._get_config_editor().add_comment(
+            path, text, blank_lines_before, blank_lines_after
+        )
+
+    def insertComment(
+        self, text, *, before=None, after=None,
+        blank_lines_before=0, blank_lines_after=0,
+    ):
+        return self._get_config_editor().insert_comment(
+            text, before, after, blank_lines_before, blank_lines_after
+        )
+
+    def removeComment(self, path, text=None):
+        return self._get_config_editor().remove_comment(path, text)
+
+    def save(self):
+        return self._get_config_editor().save()
+
     def as_map(self):
         '''
         Convert datamap fields into a dictionary.

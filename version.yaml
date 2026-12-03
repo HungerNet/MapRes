@@ -1,4 +1,4 @@
 run: true
 version: '3-alpha.10'
 description: |
-  Update configloader
+  Added more config file management utilites

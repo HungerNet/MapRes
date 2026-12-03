@@ -21,7 +21,7 @@ keywords = [
 ]
 
 dependencies = [
-    "PyYAML",
+    "ruamel.yaml>=0.18",
 ]
 
 classifiers = [
