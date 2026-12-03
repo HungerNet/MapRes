@@ -82,14 +82,13 @@ class RawNamespace:
 
 
 # main loader
-def loadConfig(schema, runtime_path: str | None = None, *, write_default: bool = True):
+def loadConfig(schema, runtime_path: str | None = None):
     '''
     Loads a config dataclass using:
     - schema.__user_config_path__ for runtime file
     - schema.__default_config_path__ for packaged default
     - dataclass defaults as YAML key paths (mode='config')
     - fallback values from schema.fallbacks.<key>
-    - write_default=False to load packaged defaults with optional runtime overrides
     '''
 
     # 1. Resolve runtime path
@@ -97,8 +96,7 @@ def loadConfig(schema, runtime_path: str | None = None, *, write_default: bool =
         runtime_path = getattr(schema, '__user_config_path__', 'config/config.yaml')
 
     abs_runtime = os.path.abspath(runtime_path)
-    if write_default:
-        os.makedirs(os.path.dirname(abs_runtime), exist_ok=True)
+    os.makedirs(os.path.dirname(abs_runtime), exist_ok=True)
 
     # 2. Resolve default config path inside the package
     default_rel = getattr(schema, '__default_config_path__', None)
@@ -111,20 +109,17 @@ def loadConfig(schema, runtime_path: str | None = None, *, write_default: bool =
         abs_default = os.path.join(package_dir, default_rel.lstrip('/'))
 
     # 3. Ensure runtime config exists
-    if write_default and not os.path.exists(abs_runtime):
+    if not os.path.exists(abs_runtime):
         if abs_default and os.path.exists(abs_default):
             with open(abs_default, 'r') as src, open(abs_runtime, 'w') as dst:
                 dst.write(src.read())
         else:
             open(abs_runtime, 'a').close()  # create empty file
 
-    # 4. Load defaults, then apply any optional runtime overrides.
-    if write_default:
-        raw = load_yaml(abs_runtime)
-    else:
-        raw = load_yaml(abs_default) if abs_default and os.path.exists(abs_default) else {}
-        if os.path.exists(abs_runtime):
-            raw = merge_dicts(raw, load_yaml(abs_runtime))
+    # 4. Load packaged defaults, then apply runtime overrides.
+    raw = load_yaml(abs_default) if abs_default and os.path.exists(abs_default) else {}
+    if os.path.exists(abs_runtime):
+        raw = merge_dicts(raw, load_yaml(abs_runtime))
     values = {}
 
     # 5. Load fallback class from the same module

@@ -1,4 +1,4 @@
 run: true
 version: '3-alpha.9'
 description: |
-  Fix _re_resolve
+  Update configloader

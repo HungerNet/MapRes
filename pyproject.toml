@@ -20,7 +20,9 @@ keywords = [
     "server-management",
 ]
 
-dependencies = []
+dependencies = [
+    "PyYAML",
+]
 
 classifiers = [
     "Programming Language :: Python :: 3",
