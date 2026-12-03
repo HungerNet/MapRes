@@ -91,3 +91,6 @@ description: |
   - Added configloader
   Alpha 6:
   - Publish the current MapRes v3 API used by HungerCore datamaps
+  Alpha 7:
+  - Fixed datamap instantiation bug
+  - Updated workflow to auto-bump build version on release

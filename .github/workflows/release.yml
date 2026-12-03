@@ -25,14 +25,32 @@ jobs:
             -o /usr/local/bin/yq
           chmod +x /usr/local/bin/yq
 
-      - name: Parse version.yaml
-        id: version
+      - name: Read release setting
         run: |
-          echo "RUN=$(yq '.run' version.yaml)" >> $GITHUB_ENV
-          echo "VERSION=$(yq '.version' version.yaml)" >> $GITHUB_ENV
+          echo "RUN=$(yq '.run' version.yaml)" >> "$GITHUB_ENV"
+
+      - name: Bump build version
+        if: ${{ env.RUN == 'true' }}
+        run: |
+          CURRENT_VERSION="$(yq -r '.version' version.yaml)"
+          if [[ "$CURRENT_VERSION" =~ ^(.*\.)([0-9]+)$ ]]; then
+            VERSION="${BASH_REMATCH[1]}$((10#${BASH_REMATCH[2]} + 1))"
+          else
+            echo "::error::Version '$CURRENT_VERSION' must end with a numeric build suffix."
+            exit 1
+          fi
+
+          VERSION="$VERSION" yq -i '.version = strenv(VERSION)' version.yaml
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "DESC<<EOF" >> $GITHUB_ENV
           yq '.description' version.yaml >> $GITHUB_ENV
           echo "EOF" >> $GITHUB_ENV
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.yaml
+          git commit -m "chore: bump version to $VERSION"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
 
       - name: Stop if run=false
         if: ${{ env.RUN == 'false' }}

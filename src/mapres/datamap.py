@@ -106,6 +106,19 @@ def datamap(_cls=None, *, syntax=None, mode=None, missing_key=None, recursive=No
         namespace['__dict__'] = {}
         rules_obj = namespace.get('rules', None)
 
+        original_post_init = namespace.get('__post_init__')
+
+        def post_init(instance):
+            if original_post_init is not None:
+                original_post_init(instance)
+            instance.__syntax__ = syntax
+            instance.__mode__ = mode
+            instance.__missing_key__ = missing_key or 'error'
+            instance.__recursive__ = recursive or False
+            instance.__max_depth__ = max_depth or 10
+
+        namespace['__post_init__'] = post_init
+
         cls = type(cls.__name__, (DataMap,), namespace)
 
         if rules_obj is not None:
