@@ -1,8 +1,5 @@
 run: true
 version: '3-beta.3'
 description: |
-  - Added explicit callable-datamap dispatch for resolved key and path arguments
-  - Added built-in string transforms through `maps.strings`
-  - Fixed resolver caching, override layering, and datamap class registration
-  - Added path-aware config validation, atomic saves, and mutation checks
-  - Fixed config editing spacing and preserved Python 3.9 compatibility
+  - Added quoted string, numeric literal, and comma-separated callable arguments
+  - Added Decimal-backed `maps.math` operations with half-up rounding

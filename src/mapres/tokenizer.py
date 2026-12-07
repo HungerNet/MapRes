@@ -352,9 +352,23 @@ class Tokenizer:
             self.advance()
             self.emit(TokenType.LPAREN)
 
-            # capture nested content as TEXT until the next ')'
+            # Capture arguments without treating a quoted ')' as the call end.
             nested_start = self.i
-            while self.peek() not in (')', ''):
+            quote = None
+            escaped = False
+            while self.peek():
+                ch = self.peek()
+                if quote is not None:
+                    if escaped:
+                        escaped = False
+                    elif ch == '\\':
+                        escaped = True
+                    elif ch == quote:
+                        quote = None
+                elif ch in ('\'', '"'):
+                    quote = ch
+                elif ch == ')':
+                    break
                 self.advance()
             nested_text = self.text[nested_start:self.i]
             if nested_text:

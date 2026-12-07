@@ -1,6 +1,7 @@
 import pytest
 
 from mapres import MapResolver, datamap, maps
+from mapres.evaluator import EvaluationError
 from mapres.exceptions import MissingKeyError
 
 
@@ -66,3 +67,44 @@ def test_builtin_string_map_transforms_any_resolved_string():
     )
 
     assert result == ' SMP | smp |Hunger Smp|Hunger smp|smp'
+
+
+def test_string_map_accepts_quoted_literals_with_punctuation():
+    resolver = MapResolver()
+    resolver.layers.add_layer(maps.strings)
+
+    assert resolver.res("{{strings.upper('text, with ) punctuation')}}") == 'TEXT, WITH ) PUNCTUATION'
+
+
+def test_builtin_math_map_accepts_literals_and_numeric_map_values():
+    resolver = MapResolver()
+    resolver.layers.add_layer([
+        {'value': '4.25629', 'negative': -2.5},
+        maps.math,
+    ])
+
+    assert resolver.res('{{math.round(value, 2)}}') == '4.26'
+    assert resolver.res('{{round(value, 0)}}') == '4'
+    assert resolver.res('{{round(4.25629, 2)}}') == '4.26'
+    assert resolver.res('{{math.round(2.5)}}') == '3'
+    assert resolver.res('{{math.round(negative)}}') == '-3'
+
+
+def test_builtin_math_map_exposes_selected_operations():
+    resolver = MapResolver()
+    resolver.layers.add_layer(maps.math)
+
+    result = resolver.res(
+        '{{math.abs(-3)}}|{{math.floor(3.9)}}|{{ceil(-3.1)}}|'
+        '{{math.min(4, 2, 8)}}|{{max(4.25, 4.5)}}'
+    )
+
+    assert result == '3|3|-3|2|4.5'
+
+
+def test_builtin_math_map_rejects_non_numeric_values():
+    resolver = MapResolver()
+    resolver.layers.add_layer([{'value': 'four'}, maps.math])
+
+    with pytest.raises(EvaluationError, match='not a valid number'):
+        resolver.res('{{math.round(value, 2)}}')

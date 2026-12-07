@@ -22,16 +22,23 @@ config.save()
 
 ## Callable Maps
 
-Callable datamaps expose public methods defined on the map class. Calls accept one bare map key or dotted path; MapRes resolves that value first and passes it to the method. Calls do not evaluate Python expressions or attribute access.
+Callable datamaps expose public methods defined on the map class. Calls accept comma-separated bare map keys/paths, numeric literals, or quoted string literals. Bare names resolve through the active maps; quoted strings and numbers are parsed as literals. Calls do not evaluate Python expressions or attribute access, and nested calls are not supported.
 
 ```python
 from mapres import MapResolver, maps
 
 resolver = MapResolver()
-resolver.layers.add_layer([{'server': {'id': 'smp'}}, maps.strings])
+resolver.layers.add_layer([
+	{'server': {'id': 'smp'}, 'tps': '19.56'},
+	maps.strings,
+	maps.math,
+])
 
 resolver.res('{{strings.upper(server.id)}}')  # 'SMP'
 resolver.res('{{upper(server.id)}}')          # short alias
+resolver.res("{{strings.upper('text')}}")    # string literal
+resolver.res('{{math.round(tps, 1)}}')         # '19.6'
+resolver.res('{{round(4.25629, 2)}}')          # '4.26'
 ```
 
-The built-in `maps.strings` callable map provides `upper`, `lower`, `title`, `capitalize`, and `trim`. Namespaced calls use `strings.<function>`; unqualified calls resolve to the first matching callable in map-layer priority order. Nested calls and literal arguments are not supported.
+The built-in `maps.strings` callable map provides `upper`, `lower`, `title`, `capitalize`, and `trim`. `maps.math` provides `round`, `abs`, `floor`, `ceil`, `min`, and `max`; math operations accept numeric literals, numeric values, and numeric strings resolved from maps. `round` uses decimal half-up behavior, so `2.5` rounds to `3`. Namespaced calls use `strings.<function>` or `math.<function>`; unqualified calls resolve to the first matching callable in map-layer priority order.

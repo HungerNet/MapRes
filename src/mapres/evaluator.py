@@ -1,3 +1,8 @@
+import ast
+import re
+
+from decimal import Decimal, InvalidOperation
+
 from .ast import TemplateNode, TextNode, IdentNode, CallNode
 from .tokenizer import Tokenizer
 from .parser import Parser
@@ -162,23 +167,76 @@ class Evaluator:
                 return method
         return None
 
-    def _resolve_call_argument(self, node: CallNode):
-        if not isinstance(node.arg, TemplateNode) or len(node.arg.children) != 1:
-            raise EvaluationError('Callable arguments must be a single map key or path')
+    def _split_call_arguments(self, node: CallNode):
+        if not isinstance(node.arg, TemplateNode):
+            raise EvaluationError('Callable arguments must be literals or map keys/paths')
+        if not node.arg.children:
+            return []
+        if len(node.arg.children) != 1 or not isinstance(node.arg.children[0], TextNode):
+            raise EvaluationError('Nested callable expressions are not supported')
 
-        child = node.arg.children[0]
-        if not isinstance(child, TextNode):
-            raise EvaluationError('Callable arguments must be a single map key or path')
+        text = node.arg.children[0].text
+        arguments = []
+        start = 0
+        quote = None
+        escaped = False
+        for index, character in enumerate(text):
+            if quote is not None:
+                if escaped:
+                    escaped = False
+                elif character == '\\':
+                    escaped = True
+                elif character == quote:
+                    quote = None
+            elif character in ('\'', '"'):
+                quote = character
+            elif character == ',':
+                arguments.append(text[start:index].strip())
+                start = index + 1
 
-        name = child.text.strip()
-        if not name or any(ch.isspace() for ch in name):
-            raise EvaluationError('Callable arguments must be a single map key or path')
+        if quote is not None:
+            raise EvaluationError('Unterminated string literal in callable arguments')
 
-        ident = IdentNode(name=name, syntax=node.syntax)
-        value = self._lookup_ident(ident)
-        if value is None:
-            return self._handle_missing_ident(ident)
-        return str(value)
+        arguments.append(text[start:].strip())
+        if any(not argument for argument in arguments):
+            raise EvaluationError('Callable arguments cannot be empty')
+        return arguments
+
+    def _resolve_call_arguments(self, node: CallNode):
+        arguments = []
+        for argument in self._split_call_arguments(node):
+            if argument[0] in ('\'', '"'):
+                try:
+                    value = ast.literal_eval(argument)
+                except (SyntaxError, ValueError) as exc:
+                    raise EvaluationError(f'Invalid string literal {argument!r}') from exc
+                if not isinstance(value, str):
+                    raise EvaluationError('Only quoted string literals are supported')
+                arguments.append(value)
+                continue
+
+            if re.fullmatch(r'[+-]?\d+', argument):
+                arguments.append(int(argument))
+                continue
+
+            if re.fullmatch(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?', argument):
+                try:
+                    arguments.append(Decimal(argument))
+                except InvalidOperation as exc:
+                    raise EvaluationError(f'Invalid numeric literal {argument!r}') from exc
+                continue
+
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._]*', argument):
+                raise EvaluationError(
+                    f'Callable argument {argument!r} must be a string/number literal or map key/path'
+                )
+
+            ident = IdentNode(name=argument, syntax=node.syntax)
+            value = self._lookup_ident(ident)
+            if value is None:
+                value = self._handle_missing_ident(ident)
+            arguments.append(value)
+        return arguments
 
     # call (nested token)
     def _eval_call(self, node: CallNode):
@@ -190,9 +248,9 @@ class Evaluator:
         try:
             method = self._find_callable(node)
             if method is not None:
-                arg_value = self._resolve_call_argument(node)
+                arguments = self._resolve_call_arguments(node)
                 try:
-                    return str(method(arg_value))
+                    return str(method(*arguments))
                 except MapResError:
                     raise
                 except Exception as exc:
