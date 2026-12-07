@@ -1,5 +1,4 @@
 run: true
 version: '3-beta.5'
 description: |
-  - Added callable keyword arguments and boolean literals
-  - Added `trim_zeros` formatting to `math.round`
+  Fixed positional boolean parsing

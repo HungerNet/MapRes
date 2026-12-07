@@ -219,6 +219,10 @@ class Evaluator:
                 keywords[name] = raw_value in ('True', 'true')
                 continue
 
+            if argument in ('True', 'False', 'true', 'false'):
+                arguments.append(argument in ('True', 'true'))
+                continue
+
             if argument[0] in ('\'', '"'):
                 try:
                     value = ast.literal_eval(argument)

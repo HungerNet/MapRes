@@ -116,6 +116,8 @@ def test_builtin_math_round_can_trim_trailing_zeroes():
 
     assert resolver.res('{{round(1.01, 1, trim_zeros=True)}}') == '1'
     assert resolver.res('{{round(1.26, 1, trim_zeros=True)}}') == '1.3'
+    assert resolver.res('{{round(1.01, 1, True)}}') == '1'
+    assert resolver.res('{{round(1.01, 1, False)}}') == '1.0'
     assert resolver.res('{{round(1.01, 1, trim_zeros=False)}}') == '1.0'
 
 
