@@ -15,6 +15,7 @@ from .exceptions import ConfigValidationError
 
 # maps
 from .maps.color import ColorMap, ascii_colors, mc_colors, strip_colors
+from .maps.strings import StringMap, strings
 from .maps.time import TimeMap, time
 
 # namespaces
@@ -24,6 +25,10 @@ maps = SimpleNamespace(
     ascii_colors = ascii_colors,
     mc_colors = mc_colors,
     strip_colors = strip_colors,
+
+    # strings
+    StringMap = StringMap,
+    strings = strings,
 
     # time
     TimeMap = TimeMap,
@@ -55,6 +60,8 @@ __all__ = [
     'ascii_colors',
     'mc_colors',
     'strip_colors',
+    'StringMap',
+    'strings',
     'TimeMap',
     'time',
 

@@ -36,6 +36,7 @@ class DataMap:
     '''
     __syntax__: str = None
     __mode__: Optional[str] = None  # 'dynamic', 'config', 'callable', or None
+    __namespace__ = None
     __missing_key__: str = 'error'  # 'error', 'silent', 'placeholder', or 'raw'
     __recursive__: bool = False
     __max_depth__: int = 10
@@ -139,32 +140,38 @@ class DataMap:
         return out
 
 
-def datamap(_cls=None, *, syntax=None, mode=None, missing_key=None, recursive=None, max_depth=None):
+def datamap(
+    _cls=None, *, syntax=None, mode=None, missing_key=None,
+    recursive=None, max_depth=None, namespace=None,
+):
     def wrap(cls):
+        map_namespace = namespace if namespace is not None else getattr(cls, '__namespace__', None)
         cls.__syntax__ = syntax
         cls.__mode__ = mode
+        cls.__namespace__ = map_namespace
         cls.__missing_key__ = missing_key or 'error'
         cls.__recursive__ = recursive or False
         cls.__max_depth__ = max_depth or 10
 
-        namespace = dict(cls.__dict__)
-        namespace['__dict__'] = {}
-        rules_obj = namespace.get('rules', None)
+        class_namespace = dict(cls.__dict__)
+        class_namespace['__dict__'] = {}
+        rules_obj = class_namespace.get('rules', None)
 
-        original_post_init = namespace.get('__post_init__')
+        original_post_init = class_namespace.get('__post_init__')
 
         def post_init(instance):
             if original_post_init is not None:
                 original_post_init(instance)
             instance.__syntax__ = syntax
             instance.__mode__ = mode
+            instance.__namespace__ = map_namespace
             instance.__missing_key__ = missing_key or 'error'
             instance.__recursive__ = recursive or False
             instance.__max_depth__ = max_depth or 10
 
-        namespace['__post_init__'] = post_init
+        class_namespace['__post_init__'] = post_init
 
-        cls = type(cls.__name__, (DataMap,), namespace)
+        cls = type(cls.__name__, (DataMap,), class_namespace)
 
         if rules_obj is not None:
             setattr(cls, 'rules', rules_obj)
@@ -199,7 +206,7 @@ class _SyntaxFactory:
 
     def callable(self, _cls=None, **kwargs):
         if _cls is not None and isinstance(_cls, type):
-            return datamap(_cls, syntax=self._syntax, mode='callable')
+            return datamap(_cls, syntax=self._syntax, mode='callable', **kwargs)
         return datamap(syntax=self._syntax, mode='callable', **kwargs)
 
 

@@ -19,3 +19,19 @@ config.addComment('information.name', 'Human-readable server name')
 config.removeComment('information.name', 'Human-readable server name')
 config.save()
 ```
+
+## Callable Maps
+
+Callable datamaps expose public methods defined on the map class. Calls accept one bare map key or dotted path; MapRes resolves that value first and passes it to the method. Calls do not evaluate Python expressions or attribute access.
+
+```python
+from mapres import MapResolver, maps
+
+resolver = MapResolver()
+resolver.layers.add_layer([{'server': {'id': 'smp'}}, maps.strings])
+
+resolver.res('{{strings.upper(server.id)}}')  # 'SMP'
+resolver.res('{{upper(server.id)}}')          # short alias
+```
+
+The built-in `maps.strings` callable map provides `upper`, `lower`, `title`, `capitalize`, and `trim`. Namespaced calls use `strings.<function>`; unqualified calls resolve to the first matching callable in map-layer priority order. Nested calls and literal arguments are not supported.

@@ -1,4 +1,5 @@
 from .color import ColorMap, ascii_colors, mc_colors, strip_colors
+from .strings import StringMap, strings
 from .time import TimeMap, time
 
 
@@ -8,6 +9,10 @@ __all__ = [
     'ascii_colors',
     'mc_colors',
     'strip_colors',
+
+    # strings
+    'StringMap',
+    'strings',
 
     # time
     'TimeMap',

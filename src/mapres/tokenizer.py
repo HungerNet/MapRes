@@ -59,6 +59,18 @@ class Tokenizer:
     def emit(self, type_, value=None) -> None:
         self.tokens.append(Token(type_, value, self.i))
 
+    def _finish_nested_call(self, token_start, open_type, close_type, closing, start):
+        if token_start >= len(self.tokens) or self.tokens[token_start].type is not TokenType.IDENT:
+            return False
+        if not self.match(closing):
+            del self.tokens[token_start:]
+            return False
+
+        self.tokens.insert(token_start, Token(open_type, pos=start))
+        self.advance(len(closing))
+        self.emit(close_type)
+        return True
+
     def tokenize(self) -> list[Token]:
         buf: list[str] = []
 
@@ -97,9 +109,14 @@ class Tokenizer:
                 flush_text()
                 start = self.i
                 self.advance(2)
+                token_start = len(self.tokens)
                 ident = self._read_ident()
                 # ident == None means _read_ident already emitted IDENT and nested tokens
                 if ident is None:
+                    if self._finish_nested_call(
+                        token_start, TokenType.BRACE_OPEN, TokenType.BRACE_CLOSE, '}}', start
+                    ):
+                        continue
                     # nested call already emitted; expect closing '}}'
                     if self.match('}}'):
                         self.advance(2)
@@ -126,8 +143,13 @@ class Tokenizer:
                 flush_text()
                 start = self.i
                 self.advance(2)
+                token_start = len(self.tokens)
                 ident = self._read_ident()
                 if ident is None:
+                    if self._finish_nested_call(
+                        token_start, TokenType.DOLLAR_OPEN, TokenType.DOLLAR_CLOSE, '}', start
+                    ):
+                        continue
                     # nested call already emitted; expect closing '}'
                     if self.peek() == '}':
                         self.advance()
@@ -170,8 +192,13 @@ class Tokenizer:
                 flush_text()
                 start = self.i
                 self.advance()
+                token_start = len(self.tokens)
                 ident = self._read_ident()
                 if ident is None:
+                    if self._finish_nested_call(
+                        token_start, TokenType.ANGLE_OPEN, TokenType.ANGLE_CLOSE, '>', start
+                    ):
+                        continue
                     # nested call already emitted; expect closing '>'
                     if self.peek() == '>':
                         self.advance()
@@ -197,8 +224,13 @@ class Tokenizer:
                 flush_text()
                 start = self.i
                 self.advance()
+                token_start = len(self.tokens)
                 ident = self._read_ident()
                 if ident is None:
+                    if self._finish_nested_call(
+                        token_start, TokenType.PIPE_OPEN, TokenType.PIPE_CLOSE, '|', start
+                    ):
+                        continue
                     # nested call already emitted; expect closing '|'
                     if self.peek() == '|':
                         self.advance()
@@ -224,8 +256,13 @@ class Tokenizer:
                 flush_text()
                 start = self.i
                 self.advance()
+                token_start = len(self.tokens)
                 ident = self._read_ident()
                 if ident is None:
+                    if self._finish_nested_call(
+                        token_start, TokenType.PERCENT_OPEN, TokenType.PERCENT_CLOSE, '%', start
+                    ):
+                        continue
                     # nested call already emitted; expect closing '%'
                     if self.peek() == '%':
                         self.advance()
@@ -251,8 +288,13 @@ class Tokenizer:
                 flush_text()
                 start = self.i
                 self.advance()
+                token_start = len(self.tokens)
                 ident = self._read_ident()
                 if ident is None:
+                    if self._finish_nested_call(
+                        token_start, TokenType.COLON_OPEN, TokenType.COLON_CLOSE, ':', start
+                    ):
+                        continue
                     # nested call already emitted; expect closing ':'
                     if self.peek() == ':':
                         self.advance()

@@ -110,14 +110,21 @@ class Evaluator:
         if name in self._seen:
             raise EvaluationError(f'Cycle detected in identifier \'{name}\'')
         self._seen.add(name)
+        try:
+            val = self._lookup_ident(node)
+            if val is not None:
+                return str(val)
+            return self._handle_missing_ident(node)
+        finally:
+            self._seen.remove(name)
 
-        parts = name.split('.')
+    def _lookup_ident(self, node: IdentNode):
+        parts = node.name.split('.')
 
         # 1. ctx first
         val = self._lookup_hierarchical(self.ctx, parts)
         if val is not None:
-            self._seen.remove(name)
-            return str(val)
+            return val
 
         # 2. syntax-bound maps
         for m in self.layerstack.all_maps():
@@ -127,11 +134,51 @@ class Evaluator:
             d = self._map_to_dict(m)
             val = self._lookup_hierarchical(d, parts)
             if val is not None:
-                self._seen.remove(name)
-                return str(val)
+                return val
 
-        self._seen.remove(name)
-        return self._handle_missing_ident(node)
+        return None
+
+    def _find_callable(self, node: CallNode):
+        if '.' in node.name:
+            namespace, method_name = node.name.rsplit('.', 1)
+        else:
+            namespace, method_name = None, node.name
+
+        if not method_name or method_name.startswith('_'):
+            return None
+
+        for map_ in self.layerstack.all_maps():
+            if getattr(map_, '__mode__', None) != 'callable':
+                continue
+            if getattr(map_, '__syntax__', None) not in (None, node.syntax):
+                continue
+            if namespace is not None and getattr(map_, '__namespace__', None) != namespace:
+                continue
+            if method_name not in type(map_).__dict__:
+                continue
+
+            method = getattr(map_, method_name, None)
+            if callable(method):
+                return method
+        return None
+
+    def _resolve_call_argument(self, node: CallNode):
+        if not isinstance(node.arg, TemplateNode) or len(node.arg.children) != 1:
+            raise EvaluationError('Callable arguments must be a single map key or path')
+
+        child = node.arg.children[0]
+        if not isinstance(child, TextNode):
+            raise EvaluationError('Callable arguments must be a single map key or path')
+
+        name = child.text.strip()
+        if not name or any(ch.isspace() for ch in name):
+            raise EvaluationError('Callable arguments must be a single map key or path')
+
+        ident = IdentNode(name=name, syntax=node.syntax)
+        value = self._lookup_ident(ident)
+        if value is None:
+            return self._handle_missing_ident(ident)
+        return str(value)
 
     # call (nested token)
     def _eval_call(self, node: CallNode):
@@ -140,29 +187,36 @@ class Evaluator:
         if outer in self._seen:
             raise EvaluationError(f'Cycle detected in call \'{outer}\'')
         self._seen.add(outer)
+        try:
+            method = self._find_callable(node)
+            if method is not None:
+                arg_value = self._resolve_call_argument(node)
+                try:
+                    return str(method(arg_value))
+                except MapResError:
+                    raise
+                except Exception as exc:
+                    raise EvaluationError(f'Callable {outer!r} failed: {exc}') from exc
 
-        arg_value = self._eval(node.arg)
-        parts = [outer, arg_value]
+            arg_value = self._eval(node.arg)
+            parts = [outer, arg_value]
 
-        # ctx first
-        val = self._lookup_hierarchical(self.ctx, parts)
-        if val is not None:
-            self._seen.remove(outer)
-            return str(val)
-
-        # syntax-bound maps
-        for m in self.layerstack.all_maps():
-            if getattr(m, '__syntax__', None) not in (None, node.syntax):
-                continue
-
-            d = self._map_to_dict(m)
-            val = self._lookup_hierarchical(d, parts)
+            val = self._lookup_hierarchical(self.ctx, parts)
             if val is not None:
-                self._seen.remove(outer)
                 return str(val)
 
-        self._seen.remove(outer)
-        return self._handle_missing_call(node, arg_value)
+            for m in self.layerstack.all_maps():
+                if getattr(m, '__syntax__', None) not in (None, node.syntax):
+                    continue
+
+                d = self._map_to_dict(m)
+                val = self._lookup_hierarchical(d, parts)
+                if val is not None:
+                    return str(val)
+
+            return self._handle_missing_call(node, arg_value)
+        finally:
+            self._seen.remove(outer)
 
     # helpers
     def _map_to_dict(self, m):
