@@ -33,11 +33,21 @@ def _as_digits(value):
 class MathMap:
     '''Decimal-based numeric operations for callable templates.'''
 
-    def round(self, value, digits=0):
+    def round(self, value, digits=0, trim_zeros=False):
         number = _as_decimal(value)
         digits = _as_digits(digits)
         quantum = Decimal(1).scaleb(-digits)
-        return number.quantize(quantum, rounding=ROUND_HALF_UP)
+        rounded = number.quantize(quantum, rounding=ROUND_HALF_UP)
+
+        if not trim_zeros:
+            return rounded
+
+        text = format(rounded, 'f')
+        if '.' in text:
+            text = text.rstrip('0').rstrip('.')
+        if text in ('-0', ''):
+            text = '0'
+        return text
 
     def abs(self, value):
         return abs(_as_decimal(value))

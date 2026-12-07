@@ -39,6 +39,7 @@ resolver.res('{{upper(server.id)}}')          # short alias
 resolver.res("{{strings.upper('text')}}")    # string literal
 resolver.res('{{math.round(tps, 1)}}')         # '19.6'
 resolver.res('{{round(4.25629, 2)}}')          # '4.26'
+resolver.res('{{round(1.01, 1, trim_zeros=True)}}') # '1'
 ```
 
-The built-in `maps.strings` callable map provides `upper`, `lower`, `title`, `capitalize`, and `trim`. `maps.math` provides `round`, `abs`, `floor`, `ceil`, `min`, and `max`; math operations accept numeric literals, numeric values, and numeric strings resolved from maps. `round` uses decimal half-up behavior, so `2.5` rounds to `3`. Namespaced calls use `strings.<function>` or `math.<function>`; unqualified calls resolve to the first matching callable in map-layer priority order.
+The built-in `maps.strings` callable map provides `upper`, `lower`, `title`, `capitalize`, and `trim`. `maps.math` provides `round`, `abs`, `floor`, `ceil`, `min`, and `max`; math operations accept numeric literals, numeric values, and numeric strings resolved from maps. `round` uses decimal half-up behavior, so `2.5` rounds to `3`. Pass `trim_zeros=True` to remove trailing fractional zeroes and the decimal point; the default is `False`. Callable keywords use boolean literals: `True` or `False`. Namespaced calls use `strings.<function>` or `math.<function>`; unqualified calls resolve to the first matching callable in map-layer priority order.

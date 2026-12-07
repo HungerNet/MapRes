@@ -1,5 +1,5 @@
 run: true
 version: '3-beta.4'
 description: |
-  - Added quoted string, numeric literal, and comma-separated callable arguments
-  - Added Decimal-backed `maps.math` operations with half-up rounding
+  - Added callable keyword arguments and boolean literals
+  - Added `trim_zeros` formatting to `math.round`

@@ -204,7 +204,21 @@ class Evaluator:
 
     def _resolve_call_arguments(self, node: CallNode):
         arguments = []
+        keywords = {}
         for argument in self._split_call_arguments(node):
+            if '=' in argument:
+                name, raw_value = argument.split('=', 1)
+                name = name.strip()
+                raw_value = raw_value.strip()
+                if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name):
+                    raise EvaluationError(f'Invalid callable keyword name {name!r}')
+                if raw_value not in ('True', 'False', 'true', 'false'):
+                    raise EvaluationError(
+                        f'Callable keyword {name!r} must be a boolean literal'
+                    )
+                keywords[name] = raw_value in ('True', 'true')
+                continue
+
             if argument[0] in ('\'', '"'):
                 try:
                     value = ast.literal_eval(argument)
@@ -236,7 +250,7 @@ class Evaluator:
             if value is None:
                 value = self._handle_missing_ident(ident)
             arguments.append(value)
-        return arguments
+        return arguments, keywords
 
     # call (nested token)
     def _eval_call(self, node: CallNode):
@@ -248,9 +262,9 @@ class Evaluator:
         try:
             method = self._find_callable(node)
             if method is not None:
-                arguments = self._resolve_call_arguments(node)
+                arguments, keywords = self._resolve_call_arguments(node)
                 try:
-                    return str(method(*arguments))
+                    return str(method(*arguments, **keywords))
                 except MapResError:
                     raise
                 except Exception as exc:

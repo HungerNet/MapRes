@@ -108,3 +108,28 @@ def test_builtin_math_map_rejects_non_numeric_values():
 
     with pytest.raises(EvaluationError, match='not a valid number'):
         resolver.res('{{math.round(value, 2)}}')
+
+
+def test_builtin_math_round_can_trim_trailing_zeroes():
+    resolver = MapResolver()
+    resolver.layers.add_layer(maps.math)
+
+    assert resolver.res('{{round(1.01, 1, trim_zeros=True)}}') == '1'
+    assert resolver.res('{{round(1.26, 1, trim_zeros=True)}}') == '1.3'
+    assert resolver.res('{{round(1.01, 1, trim_zeros=False)}}') == '1.0'
+
+
+def test_callable_keywords_must_be_booleans():
+    resolver = MapResolver()
+    resolver.layers.add_layer(maps.math)
+
+    with pytest.raises(EvaluationError, match='must be a boolean literal'):
+        resolver.res('{{round(1.01, 1, trim_zeros=yes)}}')
+
+
+def test_round_does_not_accept_alias_keywords():
+    resolver = MapResolver()
+    resolver.layers.add_layer(maps.math)
+
+    with pytest.raises(EvaluationError, match="unexpected keyword"):
+        resolver.res('{{round(1.01, 1, skip_trailing=True)}}')
