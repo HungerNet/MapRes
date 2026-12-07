@@ -1,5 +1,5 @@
 run: true
-version: '3-beta.2'
+version: '3-beta.3'
 description: |
   - Added explicit callable-datamap dispatch for resolved key and path arguments
   - Added built-in string transforms through `maps.strings`
