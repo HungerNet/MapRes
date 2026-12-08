@@ -155,7 +155,11 @@ class Evaluator:
         for map_ in self.layerstack.all_maps():
             if getattr(map_, '__mode__', None) != 'callable':
                 continue
-            if getattr(map_, '__syntax__', None) not in (None, node.syntax):
+            map_syntax = getattr(map_, '__syntax__', None)
+            syntax_compatible = map_syntax in (None, node.syntax)
+            if map_syntax == 'paren_dollars' and node.syntax in ('braces', 'paren_dollars'):
+                syntax_compatible = True
+            if not syntax_compatible:
                 continue
             if namespace is not None and getattr(map_, '__namespace__', None) != namespace:
                 continue
@@ -318,6 +322,7 @@ class Evaluator:
             'angles': ('<', '>'),
             'braces': ('{{', '}}'),
             'dollars': ('${', '}'),
+            'paren_dollars': ('$(', ')'),
             'percents': ('%', '%'),
             'pipes': ('|', '|'),
             'colons': (':', ':'),

@@ -76,6 +76,18 @@ def test_string_map_accepts_quoted_literals_with_punctuation():
     assert resolver.res("{{strings.upper('text, with ) punctuation')}}") == 'TEXT, WITH ) PUNCTUATION'
 
 
+def test_builtin_math_map_accepts_labeled_paren_dollar_calls():
+    resolver = MapResolver()
+    resolver.layers.add_layer([
+        {'value': '4.25629', 'negative': -2.5},
+        maps.math,
+    ])
+
+    assert resolver.res('$(math.round(value, 2))') == '4.26'
+    assert resolver.res('$(round(value, 0))') == '4'
+    assert resolver.res('$(round(4.25629, 2))') == '4.26'
+
+
 def test_builtin_math_map_accepts_literals_and_numeric_map_values():
     resolver = MapResolver()
     resolver.layers.add_layer([
@@ -118,6 +130,7 @@ def test_builtin_math_round_can_trim_trailing_zeroes():
     assert resolver.res('{{round(1.26, 1, trim_zeros=True)}}') == '1.3'
     assert resolver.res('{{round(1.01, 1, True)}}') == '1'
     assert resolver.res('{{round(1.01, 1, False)}}') == '1.0'
+    assert resolver.res('$(round(1.01, 1, trim_zeros=True))') == '1'
     assert resolver.res('{{round(1.01, 1, trim_zeros=False)}}') == '1.0'
 
 

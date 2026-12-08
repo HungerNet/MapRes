@@ -63,6 +63,9 @@ class Parser:
         if tok.type is TokenType.DOLLAR_OPEN:
             return self.parse_dollar()
 
+        if tok.type is TokenType.PAREN_DOLLAR_OPEN:
+            return self.parse_paren_dollar()
+
         if tok.type is TokenType.ANGLE_OPEN:
             return self.parse_angle()
 
@@ -99,6 +102,10 @@ class Parser:
     def parse_dollar(self) -> Node:
         self.expect(TokenType.DOLLAR_OPEN)
         return self._parse_ident_or_call(TokenType.DOLLAR_CLOSE, 'dollars')
+
+    def parse_paren_dollar(self) -> Node:
+        self.expect(TokenType.PAREN_DOLLAR_OPEN)
+        return self._parse_ident_or_call(TokenType.PAREN_DOLLAR_CLOSE, 'paren_dollars')
 
     def parse_angle(self) -> Node:
         self.expect(TokenType.ANGLE_OPEN)

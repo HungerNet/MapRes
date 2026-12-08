@@ -11,6 +11,8 @@ class TokenType(Enum):
     BRACE_CLOSE = auto()
     DOLLAR_OPEN = auto()
     DOLLAR_CLOSE = auto()
+    PAREN_DOLLAR_OPEN = auto()   
+    PAREN_DOLLAR_CLOSE = auto()
     ANGLE_OPEN = auto()
     ANGLE_CLOSE = auto()
     PIPE_OPEN = auto()
@@ -175,12 +177,26 @@ class Tokenizer:
                 flush_text()
                 start = self.i
                 self.advance(2)
+                token_start = len(self.tokens)
                 ident = self._read_ident()
+                if ident is None:
+                    if self._finish_nested_call(
+                        token_start,
+                        TokenType.PAREN_DOLLAR_OPEN,
+                        TokenType.PAREN_DOLLAR_CLOSE,
+                        ')',
+                        start,
+                    ):
+                        continue
+                    self.i = start
+                    buf.append(self.peek())
+                    self.advance()
+                    continue
                 if ident is not None and self.peek() == ')':
-                    self.emit(TokenType.DOLLAR_OPEN)
+                    self.emit(TokenType.PAREN_DOLLAR_OPEN)
                     self.emit(TokenType.IDENT, ident)
                     self.advance()
-                    self.emit(TokenType.DOLLAR_CLOSE)
+                    self.emit(TokenType.PAREN_DOLLAR_CLOSE)
                     continue
                 self.i = start
                 buf.append(self.peek())

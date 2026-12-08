@@ -1,4 +1,4 @@
 run: true
 version: '3-beta.7'
 description: |
-  Updated builtin `callable` datamaps (`math`, `strings`) to use the `paren_dollars` syntax
+  Now parses `paren_dollars` (`$()`) callable expressions
