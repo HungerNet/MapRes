@@ -1,4 +1,4 @@
 run: true
 version: '3-beta.8'
 description: |
-  Now parses `paren_dollars` (`$()`) callable expressions
+  Added `@tag@` and `#tag#` support across MapRes

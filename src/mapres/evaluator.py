@@ -325,6 +325,8 @@ class Evaluator:
             'paren_dollars': ('$(', ')'),
             'percents': ('%', '%'),
             'pipes': ('|', '|'),
+            'at_tags': ('@', '@'),
+            'hash_tags': ('#', '#'),
             'colons': (':', ':'),
         }
         return table.get(syntax_name, ('<', '>'))

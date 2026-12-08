@@ -11,7 +11,7 @@ class TokenType(Enum):
     BRACE_CLOSE = auto()
     DOLLAR_OPEN = auto()
     DOLLAR_CLOSE = auto()
-    PAREN_DOLLAR_OPEN = auto()   
+    PAREN_DOLLAR_OPEN = auto()
     PAREN_DOLLAR_CLOSE = auto()
     ANGLE_OPEN = auto()
     ANGLE_CLOSE = auto()
@@ -19,6 +19,10 @@ class TokenType(Enum):
     PIPE_CLOSE = auto()
     PERCENT_OPEN = auto()
     PERCENT_CLOSE = auto()
+    AT_OPEN = auto()
+    AT_CLOSE = auto()
+    HASH_OPEN = auto()
+    HASH_CLOSE = auto()
     LPAREN = auto()
     RPAREN = auto()
 
@@ -101,6 +105,10 @@ class Tokenizer:
                 buf.append('}'); self.advance(2); continue
             if self._syntax_enabled('pipes') and self.match(r'\|'):
                 buf.append('|'); self.advance(2); continue
+            if self._syntax_enabled('at_tags') and self.match(r'\@'):
+                buf.append('@'); self.advance(2); continue
+            if self._syntax_enabled('hash_tags') and self.match(r'\#'):
+                buf.append('#'); self.advance(2); continue
             if (self.syntaxes is None or self.syntaxes) and self.match(r'\('):
                 buf.append('('); self.advance(2); continue
             if (self.syntaxes is None or self.syntaxes) and self.match(r'\)'):
@@ -293,6 +301,68 @@ class Tokenizer:
                     self.emit(TokenType.IDENT, ident)
                     self.advance()
                     self.emit(TokenType.PERCENT_CLOSE)
+                    continue
+                self.i = start
+                buf.append(self.peek())
+                self.advance()
+                continue
+
+            # --- @IDENT@ ---
+            if self._syntax_enabled('at_tags') and ch == '@':
+                flush_text()
+                start = self.i
+                self.advance()
+                token_start = len(self.tokens)
+                ident = self._read_ident()
+                if ident is None:
+                    if self._finish_nested_call(
+                        token_start, TokenType.AT_OPEN, TokenType.AT_CLOSE, '@', start
+                    ):
+                        continue
+                    if self.peek() == '@':
+                        self.advance()
+                        self.emit(TokenType.AT_CLOSE)
+                        continue
+                    self.i = start
+                    buf.append(self.peek())
+                    self.advance()
+                    continue
+                if ident is not None and self.peek() == '@':
+                    self.emit(TokenType.AT_OPEN)
+                    self.emit(TokenType.IDENT, ident)
+                    self.advance()
+                    self.emit(TokenType.AT_CLOSE)
+                    continue
+                self.i = start
+                buf.append(self.peek())
+                self.advance()
+                continue
+
+            # --- #IDENT# ---
+            if self._syntax_enabled('hash_tags') and ch == '#':
+                flush_text()
+                start = self.i
+                self.advance()
+                token_start = len(self.tokens)
+                ident = self._read_ident()
+                if ident is None:
+                    if self._finish_nested_call(
+                        token_start, TokenType.HASH_OPEN, TokenType.HASH_CLOSE, '#', start
+                    ):
+                        continue
+                    if self.peek() == '#':
+                        self.advance()
+                        self.emit(TokenType.HASH_CLOSE)
+                        continue
+                    self.i = start
+                    buf.append(self.peek())
+                    self.advance()
+                    continue
+                if ident is not None and self.peek() == '#':
+                    self.emit(TokenType.HASH_OPEN)
+                    self.emit(TokenType.IDENT, ident)
+                    self.advance()
+                    self.emit(TokenType.HASH_CLOSE)
                     continue
                 self.i = start
                 buf.append(self.peek())

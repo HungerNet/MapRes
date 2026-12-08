@@ -17,6 +17,46 @@ class ColonStringFunctions:
         return value.upper()
 
 
+@datamap.at_tags.callable(namespace='strings')
+class AtTagStringFunctions:
+    def upper(self, value):
+        return value.upper()
+
+
+@datamap.hash_tags.callable(namespace='strings')
+class HashTagStringFunctions:
+    def upper(self, value):
+        return value.upper()
+
+
+@datamap.at_tags
+class AtTagMap:
+    server: str = 'SMP'
+
+
+@datamap.hash_tags
+class HashTagMap:
+    server: str = 'Creative'
+
+
+@datamap.at_tags.dynamic
+class AtTagDynamicMap:
+    value: str = None
+
+    @property
+    def providers(self):
+        return {'value': lambda: 'dynamic-at'}
+
+
+@datamap.hash_tags.dynamic
+class HashTagDynamicMap:
+    value: str = None
+
+    @property
+    def providers(self):
+        return {'value': lambda: 'dynamic-hash'}
+
+
 def test_callable_map_resolves_namespaced_and_short_calls():
     resolver = MapResolver()
     resolver.layers.add_layer([
@@ -26,6 +66,36 @@ def test_callable_map_resolves_namespaced_and_short_calls():
 
     assert resolver.res('{{strings.upper(server.id)}}') == 'SMP'
     assert resolver.res('{{upper(server.id)}}') == 'SMP'
+
+
+def test_at_and_hash_tags_resolve_static_and_dynamic_maps():
+    resolver = MapResolver()
+    resolver.layers.add_layer([
+        AtTagMap(),
+        HashTagMap(),
+        AtTagDynamicMap(),
+        HashTagDynamicMap(),
+    ])
+
+    assert resolver.res('@server@|#server#|@value@|#value#') == 'SMP|Creative|dynamic-at|dynamic-hash'
+
+
+def test_at_and_hash_tags_support_escaping():
+    resolver = MapResolver()
+
+    assert resolver.res(r'\@literal\@|\#literal\#') == '@literal@|#literal#'
+
+
+def test_at_and_hash_tags_support_callable_maps():
+    resolver = MapResolver()
+    resolver.layers.add_layer([
+        AtTagStringFunctions(),
+        HashTagStringFunctions(),
+        {'value': 'mixed case'},
+    ])
+
+    assert resolver.res('@upper(value)@') == 'MIXED CASE'
+    assert resolver.res('#upper(value)#') == 'MIXED CASE'
 
 
 def test_callable_map_supports_other_delimiter_syntaxes():
