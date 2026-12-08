@@ -29,7 +29,7 @@ def _as_digits(value):
     return int(integral)
 
 
-@datamap.braces.callable(namespace='math')
+@datamap.paren_dollars.callable(namespace='math')
 class MathMap:
     '''Decimal-based numeric operations for callable templates.'''
 

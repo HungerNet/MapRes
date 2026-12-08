@@ -1,4 +1,4 @@
 run: true
 version: '3-beta.6'
 description: |
-  Fixed positional boolean parsing
+  Updated builtin `callable` datamaps (`math`, `strings`) to use the `paren_dollars` syntax

@@ -1,7 +1,7 @@
 from mapres.datamap import datamap
 
 
-@datamap.braces.callable(namespace='strings')
+@datamap.paren_dollars.callable(namespace='strings')
 class StringMap:
     def upper(self, value: str) -> str:
         return str(value).upper()
