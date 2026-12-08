@@ -1,4 +1,4 @@
 run: true
-version: '3-beta.7'
+version: '3-beta.8'
 description: |
   Now parses `paren_dollars` (`$()`) callable expressions
