@@ -176,10 +176,18 @@ class Evaluator:
             raise EvaluationError('Callable arguments must be literals or map keys/paths')
         if not node.arg.children:
             return []
-        if len(node.arg.children) != 1 or not isinstance(node.arg.children[0], TextNode):
-            raise EvaluationError('Nested callable expressions are not supported')
 
-        text = node.arg.children[0].text
+        text_parts = []
+        for child in node.arg.children:
+            if isinstance(child, TextNode):
+                text_parts.append(child.text)
+            elif isinstance(child, (IdentNode, CallNode)):
+                text_parts.append(str(self._eval(child)))
+            elif isinstance(child, TemplateNode):
+                text_parts.append(str(self._eval(child)))
+            else:
+                raise EvaluationError('Unsupported callable argument expression')
+        text = ''.join(text_parts)
         arguments = []
         start = 0
         quote = None

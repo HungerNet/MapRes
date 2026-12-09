@@ -122,6 +122,43 @@ def test_string_map_accepts_quoted_literals_with_punctuation():
     assert resolver.res("{{strings.upper('text, with ) punctuation')}}") == 'TEXT, WITH ) PUNCTUATION'
 
 
+def test_nested_paren_dollar_calls_resolve_inner_first():
+    resolver = MapResolver()
+    resolver.layers.add_layer([
+        {'offset': -2.5},
+        maps.math,
+    ])
+
+    assert resolver.res('$(round($(abs(offset)), 1))') == '2.5'
+    assert resolver.res('$(math.round($(math.abs(offset)), 2))') == '2.50'
+    assert resolver.res('$(round($(abs(offset)), 0))') == '3'
+
+
+def test_nested_calls_preserve_quoted_commas():
+    resolver = MapResolver()
+    resolver.layers.add_layer(maps.strings)
+
+    assert resolver.res("$(upper('text, with comma'))") == 'TEXT, WITH COMMA'
+
+
+def test_nested_calls_report_missing_inner_keys():
+    resolver = MapResolver()
+    resolver.layers.add_layer(maps.math)
+
+    with pytest.raises(MissingKeyError, match='missing'):
+        resolver.res('$(round($(abs(missing)), 2))')
+
+
+def test_nested_calls_accept_mixed_arguments():
+    resolver = MapResolver()
+    resolver.layers.add_layer([
+        {'value': 4.25629},
+        maps.math,
+    ])
+
+    assert resolver.res('$(round($(abs(value)), 1))') == '4.3'
+
+
 def test_builtin_math_map_accepts_labeled_paren_dollar_calls():
     resolver = MapResolver()
     resolver.layers.add_layer([

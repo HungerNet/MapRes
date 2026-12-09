@@ -403,10 +403,11 @@ class Tokenizer:
             self.advance()
             self.emit(TokenType.LPAREN)
 
-            # Capture arguments without treating a quoted ')' as the call end.
+            # Capture arguments, treating nested parentheses as part of the call.
             nested_start = self.i
             quote = None
             escaped = False
+            depth = 0
             while self.peek():
                 ch = self.peek()
                 if quote is not None:
@@ -418,12 +419,17 @@ class Tokenizer:
                         quote = None
                 elif ch in ('\'', '"'):
                     quote = ch
+                elif ch == '(':
+                    depth += 1
                 elif ch == ')':
-                    break
+                    if depth == 0:
+                        break
+                    depth -= 1
                 self.advance()
             nested_text = self.text[nested_start:self.i]
             if nested_text:
-                self.emit(TokenType.TEXT, nested_text)
+                nested_tokens = Tokenizer(nested_text, syntaxes=self.syntaxes).tokenize()
+                self.tokens.extend(nested_tokens)
 
             # consume ')' and emit RPAREN if present
             if self.peek() == ')':
