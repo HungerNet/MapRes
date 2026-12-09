@@ -10,7 +10,6 @@ class syntax:
     pipes          = 'pipes'            # |value|
     colons         = 'colons'           # :value:
     at_tags        = 'at_tags'          # @value@
-    hash_tags      = 'hash_tags'        # #value#
     paren_dollars  = 'paren_dollars'    # $(value)
 
 
@@ -217,7 +216,7 @@ datamap.percents      = _SyntaxFactory(syntax.percents)
 datamap.pipes         = _SyntaxFactory(syntax.pipes)
 datamap.colons        = _SyntaxFactory(syntax.colons)
 datamap.at_tags       = _SyntaxFactory(syntax.at_tags)
-datamap.hash_tags     = _SyntaxFactory(syntax.hash_tags)
+
 datamap.paren_dollars = _SyntaxFactory(syntax.paren_dollars)
 
 datamap.config   = datamap(mode='config')

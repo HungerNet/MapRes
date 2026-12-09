@@ -78,9 +78,6 @@ class Parser:
         if tok.type is TokenType.AT_OPEN:
             return self.parse_at_tag()
 
-        if tok.type is TokenType.HASH_OPEN:
-            return self.parse_hash_tag()
-
         raise ParserError(f'Unexpected token {tok}')
 
     def _parse_ident_or_call(self, closing_type: TokenType, syntax_name: str) -> Node:
@@ -128,7 +125,3 @@ class Parser:
     def parse_at_tag(self) -> Node:
         self.expect(TokenType.AT_OPEN)
         return self._parse_ident_or_call(TokenType.AT_CLOSE, 'at_tags')
-
-    def parse_hash_tag(self) -> Node:
-        self.expect(TokenType.HASH_OPEN)
-        return self._parse_ident_or_call(TokenType.HASH_CLOSE, 'hash_tags')
