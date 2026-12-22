@@ -1,0 +1,46 @@
+name: Tests
+
+# Runs on pull requests and on pushes to other branches. Pushes to main and dev run
+# these tests through release.yml (workflow_call), so a release is only built when
+# they pass.
+on:
+  pull_request:
+  push:
+    branches-ignore:
+      - main
+      - dev
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ['3.9', '3.11', '3.14']
+        include:
+          # file encodings, line endings and time zones differ on Windows
+          - os: windows-latest
+            python-version: '3.14'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: 'pip'
+
+      - name: Install MapRes
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run tests (including the code in docs/)
+        run: pytest

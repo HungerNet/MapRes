@@ -1,6 +1,10 @@
-from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, localcontext
 
 from mapres.datamap import datamap
+
+
+# templates can ask for 1e999999999; refuse before building a number that long
+_MAX_EXPONENT = 10_000
 
 
 def _as_decimal(value):
@@ -18,6 +22,8 @@ def _as_decimal(value):
 
     if not number.is_finite():
         raise ValueError('Numeric arguments must be finite')
+    if abs(number.adjusted()) > _MAX_EXPONENT:
+        raise ValueError('Numeric argument is out of range')
     return number
 
 
@@ -26,6 +32,8 @@ def _as_digits(value):
     integral = number.to_integral_value()
     if number != integral:
         raise ValueError('Rounding digits must be an integer')
+    if abs(integral) > _MAX_EXPONENT:
+        raise ValueError('Rounding digits are out of range')
     return int(integral)
 
 
@@ -36,8 +44,12 @@ class MathMap:
     def round(self, value, digits=0, trim_zeros=False):
         number = _as_decimal(value)
         digits = _as_digits(digits)
-        quantum = Decimal(1).scaleb(-digits)
-        rounded = number.quantize(quantum, rounding=ROUND_HALF_UP)
+        with localcontext() as context:
+            # enough precision for every digit of the result
+            context.prec = max(context.prec, number.adjusted() + digits + 2)
+            rounded = number.quantize(Decimal((0, (1,), -digits)), rounding=ROUND_HALF_UP)
+        if rounded.is_zero():
+            rounded = rounded.copy_abs()  # no '-0'
 
         if not trim_zeros:
             return rounded
@@ -45,12 +57,10 @@ class MathMap:
         text = format(rounded, 'f')
         if '.' in text:
             text = text.rstrip('0').rstrip('.')
-        if text in ('-0', ''):
-            text = '0'
         return text
 
     def abs(self, value):
-        return abs(_as_decimal(value))
+        return _as_decimal(value).copy_abs()
 
     def floor(self, value):
         return int(_as_decimal(value).to_integral_value(rounding=ROUND_FLOOR))

@@ -1,22 +1,23 @@
 from mapres.datamap import datamap
+from mapres.text import to_text
 
 
 @datamap.paren_dollars.callable(namespace='strings')
 class StringMap:
     def upper(self, value: str) -> str:
-        return str(value).upper()
+        return to_text(value).upper()
 
     def lower(self, value: str) -> str:
-        return str(value).lower()
+        return to_text(value).lower()
 
     def title(self, value: str) -> str:
-        return str(value).title()
+        return to_text(value).title()
 
     def capitalize(self, value: str) -> str:
-        return str(value).capitalize()
+        return to_text(value).capitalize()
 
     def trim(self, value: str) -> str:
-        return str(value).strip()
+        return to_text(value).strip()
 
 
 strings = StringMap()

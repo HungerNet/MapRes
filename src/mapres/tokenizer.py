@@ -37,379 +37,178 @@ class Token:
         return f'Token({self.type}, pos={self.pos})'
 
 
+# syntax name, opening text, closing text, opening token, closing token
+DELIMITERS = (
+    ('braces', '{{', '}}', TokenType.BRACE_OPEN, TokenType.BRACE_CLOSE),
+    ('dollars', '${', '}', TokenType.DOLLAR_OPEN, TokenType.DOLLAR_CLOSE),
+    ('paren_dollars', '$(', ')', TokenType.PAREN_DOLLAR_OPEN, TokenType.PAREN_DOLLAR_CLOSE),
+    ('angles', '<', '>', TokenType.ANGLE_OPEN, TokenType.ANGLE_CLOSE),
+    ('pipes', '|', '|', TokenType.PIPE_OPEN, TokenType.PIPE_CLOSE),
+    ('percents', '%', '%', TokenType.PERCENT_OPEN, TokenType.PERCENT_CLOSE),
+    ('at_tags', '@', '@', TokenType.AT_OPEN, TokenType.AT_CLOSE),
+    ('colons', ':', ':', TokenType.COLON_OPEN, TokenType.COLON_CLOSE),
+)
+
+_OPENING_CHARS = frozenset(opening[0] for _, opening, *_ in DELIMITERS)
+
+# character -> syntaxes that let a backslash escape it (None: any syntax)
+_ESCAPES = {
+    ':': ('colons',),
+    '<': ('angles',),
+    '>': ('angles',),
+    '%': ('percents',),
+    '$': ('dollars', 'paren_dollars'),
+    '{': ('braces', 'dollars'),
+    '}': ('braces', 'dollars'),
+    '|': ('pipes',),
+    '@': ('at_tags',),
+    '(': None,
+    ')': None,
+}
+
+
 class Tokenizer:
-    def __init__(self, text: str, syntaxes=None):
+    def __init__(self, text: str, syntaxes=None, call_syntax: Optional[str] = None):
+        """
+        syntaxes: delimiters to recognize, or None for all of them
+        call_syntax: set when `text` is the argument list of a call written in
+            that syntax. Quoted strings are then literals in which only the
+            call's own delimiter is still a token.
+        """
         self.text = text
         self.i = 0
         self.n = len(text)
         self.tokens: list[Token] = []
         self.syntaxes = None if syntaxes is None else set(syntaxes)
+        self.call_syntax = call_syntax
+        self._parens: dict[int, Optional[int]] = {}
 
     def _syntax_enabled(self, syntax: str) -> bool:
         return self.syntaxes is None or syntax in self.syntaxes
 
-    def peek(self, k: int = 0) -> str:
-        idx = self.i + k
-        if idx >= self.n:
-            return ''
-        return self.text[idx]
-
-    def advance(self, k: int = 1) -> None:
-        self.i += k
-
-    def match(self, s: str) -> bool:
-        return self.text.startswith(s, self.i)
-
-    def emit(self, type_, value=None) -> None:
-        self.tokens.append(Token(type_, value, self.i))
-
-    def _finish_nested_call(self, token_start, open_type, close_type, closing, start):
-        if token_start >= len(self.tokens) or self.tokens[token_start].type is not TokenType.IDENT:
+    def _is_escapable(self, ch: str) -> bool:
+        if ch not in _ESCAPES:
             return False
-        if not self.match(closing):
-            del self.tokens[token_start:]
-            return False
-
-        self.tokens.insert(token_start, Token(open_type, pos=start))
-        self.advance(len(closing))
-        self.emit(close_type)
-        return True
+        if self.syntaxes is None:
+            return True
+        syntaxes = _ESCAPES[ch]
+        return bool(self.syntaxes) if syntaxes is None else not self.syntaxes.isdisjoint(syntaxes)
 
     def tokenize(self) -> list[Token]:
         buf: list[str] = []
+        buf_start = 0
+        quote = None
 
         def flush_text():
             if buf:
-                self.emit(TokenType.TEXT, ''.join(buf))
+                self.tokens.append(Token(TokenType.TEXT, ''.join(buf), buf_start))
                 buf.clear()
 
         while self.i < self.n:
-            ch = self.peek()
+            ch = self.text[self.i]
+            if not buf:
+                buf_start = self.i
 
-            # escapes
-            if self._syntax_enabled('colons') and self.match(r'\:'):
-                buf.append(':'); self.advance(2); continue
-            if self._syntax_enabled('angles') and self.match(r'\<'):
-                buf.append('<'); self.advance(2); continue
-            if self._syntax_enabled('angles') and self.match(r'\>'):
-                buf.append('>'); self.advance(2); continue
-            if self._syntax_enabled('percents') and self.match(r'\%'):
-                buf.append('%'); self.advance(2); continue
-            if self._syntax_enabled('dollars') and self.match(r'\$'):
-                buf.append('$'); self.advance(2); continue
-            if self._syntax_enabled('braces') and self.match(r'\{'):
-                buf.append('{'); self.advance(2); continue
-            if self._syntax_enabled('braces') and self.match(r'\}'):
-                buf.append('}'); self.advance(2); continue
-            if self._syntax_enabled('pipes') and self.match(r'\|'):
-                buf.append('|'); self.advance(2); continue
-            if self._syntax_enabled('at_tags') and self.match(r'\@'):
-                buf.append('@'); self.advance(2); continue
-            if (self.syntaxes is None or self.syntaxes) and self.match(r'\('):
-                buf.append('('); self.advance(2); continue
-            if (self.syntaxes is None or self.syntaxes) and self.match(r'\)'):
-                buf.append(')'); self.advance(2); continue
+            if ch == '\\' and self.i + 1 < self.n:
+                escaped = self.text[self.i + 1]
+                if self._is_escapable(escaped):
+                    buf.append(escaped)
+                    self.i += 2
+                    continue
+                if quote is not None:
+                    # a string escape such as \' is decoded by the evaluator
+                    buf.append(ch + escaped)
+                    self.i += 2
+                    continue
+            elif self.call_syntax is not None and ch in '\'"':
+                if quote is None:
+                    quote = ch
+                elif quote == ch:
+                    quote = None
+            elif ch in _OPENING_CHARS:
+                token = self._read_token(only=self.call_syntax if quote else None)
+                if token is not None:
+                    flush_text()
+                    self.tokens.extend(token)
+                    continue
 
-            # --- {{IDENT}} ---
-            if self._syntax_enabled('braces') and self.match('{{'):
-                flush_text()
-                start = self.i
-                self.advance(2)
-                token_start = len(self.tokens)
-                ident = self._read_ident()
-                # ident == None means _read_ident already emitted IDENT and nested tokens
-                if ident is None:
-                    if self._finish_nested_call(
-                        token_start, TokenType.BRACE_OPEN, TokenType.BRACE_CLOSE, '}}', start
-                    ):
-                        continue
-                    # nested call already emitted; expect closing '}}'
-                    if self.match('}}'):
-                        self.advance(2)
-                        self.emit(TokenType.BRACE_CLOSE)
-                        continue
-                    # fallback to literal
-                    self.i = start
-                    buf.append(self.peek())
-                    self.advance()
-                    continue
-                if ident is not None and self.match('}}'):
-                    self.emit(TokenType.BRACE_OPEN)
-                    self.emit(TokenType.IDENT, ident)
-                    self.advance(2)
-                    self.emit(TokenType.BRACE_CLOSE)
-                    continue
-                self.i = start
-                buf.append(self.peek())
-                self.advance()
-                continue
-
-            # --- ${IDENT} ---
-            if self._syntax_enabled('dollars') and self.match('${'):
-                flush_text()
-                start = self.i
-                self.advance(2)
-                token_start = len(self.tokens)
-                ident = self._read_ident()
-                if ident is None:
-                    if self._finish_nested_call(
-                        token_start, TokenType.DOLLAR_OPEN, TokenType.DOLLAR_CLOSE, '}', start
-                    ):
-                        continue
-                    # nested call already emitted; expect closing '}'
-                    if self.peek() == '}':
-                        self.advance()
-                        self.emit(TokenType.DOLLAR_CLOSE)
-                        continue
-                    self.i = start
-                    buf.append(self.peek())
-                    self.advance()
-                    continue
-                if ident is not None and self.peek() == '}':
-                    self.emit(TokenType.DOLLAR_OPEN)
-                    self.emit(TokenType.IDENT, ident)
-                    self.advance()
-                    self.emit(TokenType.DOLLAR_CLOSE)
-                    continue
-                self.i = start
-                buf.append(self.peek())
-                self.advance()
-                continue
-
-            # --- $(IDENT) ---
-            if self._syntax_enabled('paren_dollars') and self.match('$('):
-                flush_text()
-                start = self.i
-                self.advance(2)
-                token_start = len(self.tokens)
-                ident = self._read_ident()
-                if ident is None:
-                    if self._finish_nested_call(
-                        token_start,
-                        TokenType.PAREN_DOLLAR_OPEN,
-                        TokenType.PAREN_DOLLAR_CLOSE,
-                        ')',
-                        start,
-                    ):
-                        continue
-                    self.i = start
-                    buf.append(self.peek())
-                    self.advance()
-                    continue
-                if ident is not None and self.peek() == ')':
-                    self.emit(TokenType.PAREN_DOLLAR_OPEN)
-                    self.emit(TokenType.IDENT, ident)
-                    self.advance()
-                    self.emit(TokenType.PAREN_DOLLAR_CLOSE)
-                    continue
-                self.i = start
-                buf.append(self.peek())
-                self.advance()
-                continue
-
-            # --- <IDENT> ---
-            if self._syntax_enabled('angles') and ch == '<':
-                flush_text()
-                start = self.i
-                self.advance()
-                token_start = len(self.tokens)
-                ident = self._read_ident()
-                if ident is None:
-                    if self._finish_nested_call(
-                        token_start, TokenType.ANGLE_OPEN, TokenType.ANGLE_CLOSE, '>', start
-                    ):
-                        continue
-                    # nested call already emitted; expect closing '>'
-                    if self.peek() == '>':
-                        self.advance()
-                        self.emit(TokenType.ANGLE_CLOSE)
-                        continue
-                    self.i = start
-                    buf.append(self.peek())
-                    self.advance()
-                    continue
-                if ident is not None and self.peek() == '>':
-                    self.emit(TokenType.ANGLE_OPEN)
-                    self.emit(TokenType.IDENT, ident)
-                    self.advance()
-                    self.emit(TokenType.ANGLE_CLOSE)
-                    continue
-                self.i = start
-                buf.append(self.peek())
-                self.advance()
-                continue
-
-            # --- |IDENT| ---
-            if self._syntax_enabled('pipes') and ch == '|':
-                flush_text()
-                start = self.i
-                self.advance()
-                token_start = len(self.tokens)
-                ident = self._read_ident()
-                if ident is None:
-                    if self._finish_nested_call(
-                        token_start, TokenType.PIPE_OPEN, TokenType.PIPE_CLOSE, '|', start
-                    ):
-                        continue
-                    # nested call already emitted; expect closing '|'
-                    if self.peek() == '|':
-                        self.advance()
-                        self.emit(TokenType.PIPE_CLOSE)
-                        continue
-                    self.i = start
-                    buf.append(self.peek())
-                    self.advance()
-                    continue
-                if ident is not None and self.peek() == '|':
-                    self.emit(TokenType.PIPE_OPEN)
-                    self.emit(TokenType.IDENT, ident)
-                    self.advance()
-                    self.emit(TokenType.PIPE_CLOSE)
-                    continue
-                self.i = start
-                buf.append(self.peek())
-                self.advance()
-                continue
-
-            # --- %IDENT% ---
-            if self._syntax_enabled('percents') and ch == '%':
-                flush_text()
-                start = self.i
-                self.advance()
-                token_start = len(self.tokens)
-                ident = self._read_ident()
-                if ident is None:
-                    if self._finish_nested_call(
-                        token_start, TokenType.PERCENT_OPEN, TokenType.PERCENT_CLOSE, '%', start
-                    ):
-                        continue
-                    # nested call already emitted; expect closing '%'
-                    if self.peek() == '%':
-                        self.advance()
-                        self.emit(TokenType.PERCENT_CLOSE)
-                        continue
-                    self.i = start
-                    buf.append(self.peek())
-                    self.advance()
-                    continue
-                if ident is not None and self.peek() == '%':
-                    self.emit(TokenType.PERCENT_OPEN)
-                    self.emit(TokenType.IDENT, ident)
-                    self.advance()
-                    self.emit(TokenType.PERCENT_CLOSE)
-                    continue
-                self.i = start
-                buf.append(self.peek())
-                self.advance()
-                continue
-
-            # --- @IDENT@ ---
-            if self._syntax_enabled('at_tags') and ch == '@':
-                flush_text()
-                start = self.i
-                self.advance()
-                token_start = len(self.tokens)
-                ident = self._read_ident()
-                if ident is None:
-                    if self._finish_nested_call(
-                        token_start, TokenType.AT_OPEN, TokenType.AT_CLOSE, '@', start
-                    ):
-                        continue
-                    if self.peek() == '@':
-                        self.advance()
-                        self.emit(TokenType.AT_CLOSE)
-                        continue
-                    self.i = start
-                    buf.append(self.peek())
-                    self.advance()
-                    continue
-                if ident is not None and self.peek() == '@':
-                    self.emit(TokenType.AT_OPEN)
-                    self.emit(TokenType.IDENT, ident)
-                    self.advance()
-                    self.emit(TokenType.AT_CLOSE)
-                    continue
-                self.i = start
-                buf.append(self.peek())
-                self.advance()
-                continue
-
-            # --- :IDENT: ---
-            if self._syntax_enabled('colons') and ch == ':':
-                flush_text()
-                start = self.i
-                self.advance()
-                token_start = len(self.tokens)
-                ident = self._read_ident()
-                if ident is None:
-                    if self._finish_nested_call(
-                        token_start, TokenType.COLON_OPEN, TokenType.COLON_CLOSE, ':', start
-                    ):
-                        continue
-                    # nested call already emitted; expect closing ':'
-                    if self.peek() == ':':
-                        self.advance()
-                        self.emit(TokenType.COLON_CLOSE)
-                        continue
-                    self.i = start
-                    buf.append(self.peek())
-                    self.advance()
-                    continue
-                if ident is not None and self.peek() == ':':
-                    self.emit(TokenType.COLON_OPEN)
-                    self.emit(TokenType.IDENT, ident)
-                    self.advance()
-                    self.emit(TokenType.COLON_CLOSE)
-                    continue
-                self.i = start
-                buf.append(self.peek())
-                self.advance()
-                continue
-
-            # fallback TEXT
             buf.append(ch)
-            self.advance()
+            self.i += 1
 
         flush_text()
         return self.tokens
 
-    def _read_ident(self) -> Optional[str]:
-        start = self.i
-        ch = self.peek()
-        if not ch or not ch.isalnum():
+    def _read_token(self, only: Optional[str] = None) -> Optional[list[Token]]:
+        """
+        Read the complete token starting here, or return None if there is none.
+
+        Nothing is consumed or emitted until the closing delimiter is found, so
+        lookalikes such as `||`, `::` and `{{}}` stay plain text.
+        """
+        for syntax, opening, closing, open_type, close_type in DELIMITERS:
+            if not self.text.startswith(opening, self.i) or not self._syntax_enabled(syntax):
+                continue
+            if only is not None and syntax != only:
+                continue
+
+            start = self.i
+            ident_start = start + len(opening)
+            ident_end = self._ident_end(ident_start)
+            if ident_end is None:
+                continue
+
+            end = ident_end
+            closing_paren = None
+            if self.text.startswith('(', ident_end):
+                closing_paren = self._closing_paren(ident_end)
+                if closing_paren is None:
+                    continue
+                end = closing_paren + 1
+            if not self.text.startswith(closing, end):
+                continue
+
+            self.i = end + len(closing)
+            # the opening token carries the source of the whole expression
+            tokens = [
+                Token(open_type, self.text[start:self.i], start),
+                Token(TokenType.IDENT, self.text[ident_start:ident_end], ident_start),
+            ]
+            if closing_paren is not None:
+                tokens.append(Token(TokenType.LPAREN, pos=ident_end))
+                arguments = Tokenizer(
+                    self.text[ident_end + 1:closing_paren], self.syntaxes, call_syntax=syntax
+                ).tokenize()
+                for token in arguments:
+                    token.pos += ident_end + 1
+                tokens.extend(arguments)
+                tokens.append(Token(TokenType.RPAREN, pos=closing_paren))
+            tokens.append(Token(close_type, pos=end))
+            return tokens
+        return None
+
+    def _ident_end(self, start: int) -> Optional[int]:
+        if start >= self.n or not self.text[start].isalnum():
             return None
+        # `max-players` is a name, the `30-11` in `10:30-11:00` is not
+        allowed = '._-' if self.text[start].isalpha() else '._'
+        end = start + 1
+        while end < self.n and (self.text[end].isalnum() or self.text[end] in allowed):
+            end += 1
+        return None if self.text[end - 1] in '_-' else end
 
-        self.advance()
-        while True:
-            nxt = self.peek()
-            if not nxt:
-                break
-            if nxt.isalnum() or nxt in '._':
-                self.advance()
-            else:
-                break
+    def _closing_paren(self, start: int) -> Optional[int]:
+        """
+        Find the `)` that closes the `(` at `start`, skipping quoted strings.
 
-        ident = self.text[start:self.i]
-        if ident.startswith('_') or ident.endswith('_') or '-' in ident:
-            return None
-
-        # unified nested-call support: if '(' immediately follows the ident,
-        # emit IDENT + LPAREN + nested TEXT + RPAREN and return None.
-        if self.peek() == '(':
-            # emit IDENT token
-            self.emit(TokenType.IDENT, ident)
-
-            # consume '(' and emit LPAREN
-            self.advance()
-            self.emit(TokenType.LPAREN)
-
-            # Capture arguments, treating nested parentheses as part of the call.
-            nested_start = self.i
+        Every parenthesis passed on the way is remembered, so text full of
+        unclosed calls is not rescanned from each of them.
+        """
+        if start not in self._parens:
+            pending: list[int] = []
             quote = None
             escaped = False
-            depth = 0
-            while self.peek():
-                ch = self.peek()
+            for index in range(start, self.n):
+                ch = self.text[index]
                 if quote is not None:
                     if escaped:
                         escaped = False
@@ -417,27 +216,14 @@ class Tokenizer:
                         escaped = True
                     elif ch == quote:
                         quote = None
-                elif ch in ('\'', '"'):
+                elif ch in '\'"':
                     quote = ch
                 elif ch == '(':
-                    depth += 1
+                    pending.append(index)
                 elif ch == ')':
-                    if depth == 0:
+                    self._parens[pending.pop()] = index
+                    if not pending:
                         break
-                    depth -= 1
-                self.advance()
-            nested_text = self.text[nested_start:self.i]
-            if nested_text:
-                nested_tokens = Tokenizer(nested_text, syntaxes=self.syntaxes).tokenize()
-                self.tokens.extend(nested_tokens)
-
-            # consume ')' and emit RPAREN if present
-            if self.peek() == ')':
-                self.advance()
-                self.emit(TokenType.RPAREN)
-
-            # signal to caller that tokens were emitted already
-            return None
-
-        # no nested call; return the identifier string
-        return ident
+            for index in pending:
+                self._parens[index] = None
+        return self._parens[start]

@@ -217,12 +217,17 @@ def test_builtin_math_round_can_trim_trailing_zeroes():
     assert resolver.res('{{round(1.01, 1, trim_zeros=False)}}') == '1.0'
 
 
-def test_callable_keywords_must_be_booleans():
+def test_callable_keywords_accept_any_argument():
     resolver = MapResolver()
-    resolver.layers.add_layer(maps.math)
+    resolver.layers.add_layer([{'places': 1}, maps.math])
 
-    with pytest.raises(EvaluationError, match='must be a boolean literal'):
+    assert resolver.res('{{round(1.26, digits=1)}}') == '1.3'
+    assert resolver.res('{{round(1.26, digits=places)}}') == '1.3'
+    assert resolver.res('{{round(value=1.26, digits=abs(-1))}}') == '1.3'
+    with pytest.raises(MissingKeyError, match='yes'):
         resolver.res('{{round(1.01, 1, trim_zeros=yes)}}')
+    with pytest.raises(EvaluationError, match='given twice'):
+        resolver.res('{{round(1.01, digits=1, digits=2)}}')
 
 
 def test_round_does_not_accept_alias_keywords():

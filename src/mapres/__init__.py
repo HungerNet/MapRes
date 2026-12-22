@@ -8,13 +8,14 @@ except PackageNotFoundError:
     __version__ = '0.0.0'
 
 from .resolver import MapResolver, res, rprint, setGlobalMaps
-from .datamap import DataMap, datamap, syntax
+from .datamap import DataMap, datamap, lazy, syntax
 from .layers import Layer, LayerStack
 from .configloader import loadConfig
-from .exceptions import ConfigValidationError
+from .exceptions import ConfigValidationError, MapResError, MissingKeyError
 
 # maps
 from .maps.color import ColorMap, ascii_colors, mc_colors, strip_colors
+from .maps.logic import LogicMap, logic
 from .maps.math import MathMap, math
 from .maps.strings import StringMap, strings
 from .maps.time import TimeMap, time
@@ -30,6 +31,10 @@ maps = SimpleNamespace(
     # strings
     StringMap = StringMap,
     strings = strings,
+
+    # logic
+    LogicMap = LogicMap,
+    logic = logic,
 
     # math
     MathMap = MathMap,
@@ -51,11 +56,14 @@ __all__ = [
     'DataMap',
     'datamap',
     'syntax',
+    'lazy',
     'Layer',
     'LayerStack',
     'setGlobalMaps',
     'loadConfig',
     'ConfigValidationError',
+    'MapResError',
+    'MissingKeyError',
 
     # utils
     'rprint',
@@ -67,6 +75,8 @@ __all__ = [
     'strip_colors',
     'StringMap',
     'strings',
+    'LogicMap',
+    'logic',
     'MathMap',
     'math',
     'TimeMap',

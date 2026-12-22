@@ -5,10 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mapres"
 version = "0.0.0"
-description = "A powerfull mapping utility"
+description = "A powerful mapping utility"
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = { text = "GPL-3.0-only" }
 
 authors = [
     { name = "iFamished" }
@@ -22,6 +22,8 @@ keywords = [
 
 dependencies = [
     "ruamel.yaml>=0.18",
+    # Windows ships no timezone database, which zoneinfo needs
+    "tzdata; sys_platform == 'win32'",
 ]
 
 classifiers = [
@@ -30,7 +32,9 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
-    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
     "Operating System :: OS Independent",
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -38,11 +42,19 @@ classifiers = [
     "Topic :: System :: Systems Administration",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest",
+]
+
 [project.urls]
-Homepage = "https://github.com/iFamished/mapres"
-Documentation = "https://github.com/iFamished/mapres"
-Source = "https://github.com/iFamished/mapres"
-Issues = "https://github.com/iFamished/mapres/issues"
+Homepage = "https://github.com/HungerNet/MapRes"
+Documentation = "https://github.com/HungerNet/MapRes/tree/main/docs"
+Source = "https://github.com/HungerNet/MapRes"
+Issues = "https://github.com/HungerNet/MapRes/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

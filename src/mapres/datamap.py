@@ -1,5 +1,6 @@
 from dataclasses import dataclass, fields, is_dataclass
-from typing import Optional
+from types import FunctionType
+from typing import ClassVar, Optional
 
 # syntax identifiers
 class syntax:
@@ -33,12 +34,13 @@ class DataMap:
         - 'config': config-style maps (no dynamic evaluation)
         - 'callable': map exposes callable methods for nested calls
     '''
-    __syntax__: str = None
-    __mode__: Optional[str] = None  # 'dynamic', 'config', 'callable', or None
-    __namespace__ = None
-    __missing_key__: str = 'error'  # 'error', 'silent', 'placeholder', or 'raw'
-    __recursive__: bool = False
-    __max_depth__: int = 10
+    # ClassVar keeps the metadata out of the generated __init__
+    __syntax__: ClassVar[Optional[str]] = None
+    __mode__: ClassVar[Optional[str]] = None  # 'dynamic', 'config', 'callable', or None
+    __namespace__: ClassVar[Optional[str]] = None
+    __missing_key__: ClassVar[Optional[str]] = None  # 'error', 'silent', 'placeholder', 'raw', or None (not declared)
+    __recursive__: ClassVar[bool] = False
+    __max_depth__: ClassVar[int] = 10
 
     def _get_config_editor(self):
         editor = getattr(self, '_config_editor', None)
@@ -84,26 +86,30 @@ class DataMap:
     def save(self):
         return self._get_config_editor().save()
 
+    def reload(self):
+        '''Read the config file again. Unsaved changes are discarded.'''
+        self._get_config_editor().reload()
+
     def as_map(self):
         '''
-        Convert datamap fields into a dictionary.
+        Convert datamap fields into a dictionary, without private (_name) ones.
         If mode='dynamic', evaluate provider functions.
 
         Callable mode does NOT change as_map() behavior; methods are
         used by the evaluator, not exported as map entries.
         '''
         result = {}
+        providers = getattr(self, 'providers', None) if self.__mode__ == 'dynamic' else None
 
         # dataclass fields
         for f in fields(self):
-            if not f.init or f.name.startswith('__'):
+            if not f.init or f.name.startswith('_'):
                 continue
 
             val = getattr(self, f.name)
 
             # dynamic provider support
             if self.__mode__ == 'dynamic':
-                providers = getattr(self, 'providers', None)
                 if isinstance(providers, dict) and f.name in providers:
                     val = providers[f.name]
                 if callable(val):
@@ -112,11 +118,12 @@ class DataMap:
             result[f.name] = val
 
         # nested classes > nested dicts
-        for name, obj in self.__class__.__dict__.items():
-            if name.startswith('__'):
-                continue
-            if isinstance(obj, type):
-                result[name] = self._class_to_dict(obj)
+        for cls in reversed(type(self).__mro__):
+            for name, obj in vars(cls).items():
+                if name == 'fallbacks' and self.__mode__ == 'config':
+                    continue  # values for loadConfig(), not keys
+                if isinstance(obj, type) and not name.startswith('_'):
+                    result[name] = self._class_to_dict(obj)
 
         return result
 
@@ -126,17 +133,47 @@ class DataMap:
         if is_dataclass(cls):
             dummy = cls()
             for f in fields(dummy):
-                if not f.init:
+                if not f.init or f.name.startswith('_'):
                     continue
                 out[f.name] = getattr(dummy, f.name)
 
         for name, obj in cls.__dict__.items():
-            if name.startswith('__'):
+            if name.startswith('_'):
                 continue
             if isinstance(obj, type):
                 out[name] = self._class_to_dict(obj)
+            elif not is_dataclass(cls) and not callable(obj) and not hasattr(obj, '__get__'):
+                # plain nested class: its attributes are the values
+                out[name] = obj
 
         return out
+
+
+def lazy(method):
+    '''
+    Let a method of a callable map decide which arguments are evaluated.
+
+    Every argument arrives as a function: call it to get the value. It raises
+    MissingKeyError if the argument refers to a key that does not exist.
+    '''
+    method.__lazy__ = True
+    return method
+
+
+def _rebind_super(namespace, old_cls, new_cls):
+    '''Point zero-argument super() in copied methods at the class that replaced theirs.'''
+    for obj in namespace.values():
+        if isinstance(obj, property):
+            candidates = (obj.fget, obj.fset, obj.fdel)
+        else:
+            candidates = (getattr(obj, '__func__', obj),)
+        for func in candidates:
+            func = getattr(func, '__wrapped__', func)
+            if not isinstance(func, FunctionType):
+                continue
+            for name, cell in zip(func.__code__.co_freevars, func.__closure__ or ()):
+                if name == '__class__' and cell.cell_contents is old_cls:
+                    cell.cell_contents = new_cls
 
 
 def datamap(
@@ -145,37 +182,27 @@ def datamap(
 ):
     def wrap(cls):
         map_namespace = namespace if namespace is not None else getattr(cls, '__namespace__', None)
-        cls.__syntax__ = syntax
-        cls.__mode__ = mode
-        cls.__namespace__ = map_namespace
-        cls.__missing_key__ = missing_key or 'error'
-        cls.__recursive__ = recursive or False
-        cls.__max_depth__ = max_depth or 10
+        class_namespace = dict(vars(cls))
+        # these belong to the original class and must be recreated by the new one
+        class_namespace.pop('__dict__', None)
+        class_namespace.pop('__weakref__', None)
+        class_namespace.update(
+            __qualname__=cls.__qualname__,
+            __syntax__=syntax,
+            __mode__=mode,
+            __namespace__=map_namespace,
+            __missing_key__=missing_key,
+            __recursive__=recursive or False,
+            __max_depth__=max_depth or 10,
+        )
 
-        class_namespace = dict(cls.__dict__)
-        class_namespace['__dict__'] = {}
-        rules_obj = class_namespace.get('rules', None)
+        bases = tuple(base for base in cls.__bases__ if base is not object)
+        if not issubclass(cls, DataMap):
+            bases += (DataMap,)
 
-        original_post_init = class_namespace.get('__post_init__')
-
-        def post_init(instance):
-            if original_post_init is not None:
-                original_post_init(instance)
-            instance.__syntax__ = syntax
-            instance.__mode__ = mode
-            instance.__namespace__ = map_namespace
-            instance.__missing_key__ = missing_key or 'error'
-            instance.__recursive__ = recursive or False
-            instance.__max_depth__ = max_depth or 10
-
-        class_namespace['__post_init__'] = post_init
-
-        cls = type(cls.__name__, (DataMap,), class_namespace)
-
-        if rules_obj is not None:
-            setattr(cls, 'rules', rules_obj)
-
-        return dataclass(frozen=False)(cls)
+        new_cls = type(cls.__name__, bases, class_namespace)
+        _rebind_super(class_namespace, cls, new_cls)
+        return dataclass(frozen=False)(new_cls)
 
     if _cls is not None and isinstance(_cls, type):
         return wrap(_cls)
@@ -189,24 +216,16 @@ class _SyntaxFactory:
         self._syntax = syntax_name
 
     def __call__(self, _cls=None, **kwargs):
-        if _cls is not None and isinstance(_cls, type):
-            return datamap(_cls, syntax=self._syntax)
-        return datamap(syntax=self._syntax, **kwargs)
+        return datamap(_cls, syntax=self._syntax, **kwargs)
 
     def config(self, _cls=None, **kwargs):
-        if _cls is not None and isinstance(_cls, type):
-            return datamap(_cls, syntax=self._syntax, mode='config')
-        return datamap(syntax=self._syntax, mode='config', **kwargs)
+        return datamap(_cls, syntax=self._syntax, mode='config', **kwargs)
 
     def dynamic(self, _cls=None, **kwargs):
-        if _cls is not None and isinstance(_cls, type):
-            return datamap(_cls, syntax=self._syntax, mode='dynamic')
-        return datamap(syntax=self._syntax, mode='dynamic', **kwargs)
+        return datamap(_cls, syntax=self._syntax, mode='dynamic', **kwargs)
 
     def callable(self, _cls=None, **kwargs):
-        if _cls is not None and isinstance(_cls, type):
-            return datamap(_cls, syntax=self._syntax, mode='callable', **kwargs)
-        return datamap(syntax=self._syntax, mode='callable', **kwargs)
+        return datamap(_cls, syntax=self._syntax, mode='callable', **kwargs)
 
 
 datamap.braces        = _SyntaxFactory(syntax.braces)
@@ -219,6 +238,7 @@ datamap.at_tags       = _SyntaxFactory(syntax.at_tags)
 
 datamap.paren_dollars = _SyntaxFactory(syntax.paren_dollars)
 
-datamap.config   = datamap(mode='config')
-datamap.dynamic  = datamap(mode='dynamic')
-datamap.callable = datamap(mode='callable')
+_any_syntax = _SyntaxFactory(None)
+datamap.config   = _any_syntax.config
+datamap.dynamic  = _any_syntax.dynamic
+datamap.callable = _any_syntax.callable

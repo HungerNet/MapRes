@@ -1,45 +1,132 @@
 # MapRes
+
 A powerful string-mapping utility for many use cases.
 
-## Installation
-```bash
-pip install mapres
-```
-
-## Configuration
-`loadConfig(schema)` copies the packaged default to the configured runtime path when it does not exist, then recursively merges runtime values over packaged defaults. Existing runtime files retain their overrides while receiving defaults for newly added keys. Config fields use their string defaults as dotted YAML paths; missing non-optional fields and values that fail type validation raise `ConfigValidationError` with the YAML path. Schema-backed edits and `save()` apply the same type checks, and saving uses an atomic replacement.
-
-Loaded config datamaps support editing by dotted YAML path. `updateKey` changes an existing key, `addKey` appends a missing key to its mapping, and `insertKey` places one before or after an existing sibling. `removeKey` removes a key. `addComment` attaches a comment above a key, while `insertComment` places a comment relative to an existing key. `removeComment` removes matching comments (or all comments attached to a key when no text is given). Key and comment operations accept `blank_lines_before` and `blank_lines_after` to control separation. `save()` writes edits to the runtime config file and preserves YAML comments, quotes, and key order.
-
-```python
-config.updateKey('information.name', 'new_example_name')
-config.addKey('information.description', 'Example config', comment='Shown in the panel')
-config.insertKey('information.version', 1, before='information.name')
-config.addComment('information.name', 'Human-readable server name')
-config.removeComment('information.name', 'Human-readable server name')
-config.save()
-```
-
-## Callable Maps
-
-Callable datamaps expose public methods defined on the map class. Calls accept comma-separated bare map keys/paths, numeric literals, or quoted string literals. Bare names resolve through the active maps; quoted strings and numbers are parsed as literals. Calls do not evaluate Python expressions or attribute access, and nested calls are not supported.
+MapRes fills templates with your data: dictionaries, classes, live values and YAML config
+files. Templates can call functions, fall back and decide, but never run Python, so people
+can edit them safely.
 
 ```python
 from mapres import MapResolver, maps
 
-resolver = MapResolver()
+resolver = MapResolver(syntaxes='braces')
 resolver.layers.add_layer([
-	{'server': {'id': 'smp'}, 'tps': '19.56'},
-	maps.strings,
-	maps.math,
+    {'server': {'name': 'smp', 'tps': '19.56'}, 'players': ['Alex', 'Sam']},
+    maps.strings, maps.math, maps.logic,
 ])
 
-resolver.res('{{strings.upper(server.id)}}')  # 'SMP'
-resolver.res('{{upper(server.id)}}')          # short alias
-resolver.res("{{strings.upper('text')}}")    # string literal
-resolver.res('{{math.round(tps, 1)}}')         # '19.6'
-resolver.res('{{round(4.25629, 2)}}')          # '4.26'
-resolver.res('{{round(1.01, 1, trim_zeros=True)}}') # '1'
+resolver.res('{{upper(server.name)}} runs at {{round(server.tps, 1)}} TPS')    # 'SMP runs at 19.6 TPS'
+resolver.res("{{if(ge(server.tps, 18), 'healthy', 'lagging')}}")               # 'healthy'
+resolver.res("First in: {{default(players.0, 'nobody')}}")                     # 'First in: Alex'
 ```
 
-The built-in `maps.strings` callable map provides `upper`, `lower`, `title`, `capitalize`, and `trim`. `maps.math` provides `round`, `abs`, `floor`, `ceil`, `min`, and `max`; math operations accept numeric literals, numeric values, and numeric strings resolved from maps. `round` uses decimal half-up behavior, so `2.5` rounds to `3`. Pass `trim_zeros=True` to remove trailing fractional zeroes and the decimal point; the default is `False`. Callable keywords use boolean literals: `True` or `False`. Namespaced calls use `strings.<function>` or `math.<function>`; unqualified calls resolve to the first matching callable in map-layer priority order.
+## Installation
+
+```bash
+pip install mapres
+```
+
+Python 3.9+.
+
+## Features
+
+| Area | What you can do |
+| --- | --- |
+| **Templates** | Nested keys, list items, eight delimiters (`{{x}}`, `${x}`, `$(x)`, `<x>`, `%x%`, ...), escaping, caching |
+| **Functions** | Fallbacks, conditions, comparisons, text and math, nested in each other |
+| **Layers** | Stack maps by priority, override or add maps for a single call |
+| **Datamaps** | Maps as classes: with nested keys, live values, your own functions, or values that are templates |
+| **Ready-made maps** | `logic`, `strings`, `math`, `time`, and colors for terminals and Minecraft |
+| **Config** | YAML files checked against type annotations, with packaged defaults, reloading, and edits that keep comments and formatting |
+| **Safety** | Inserted values are never resolved again, so tokens typed by users stay text |
+
+## Quick tour
+
+### Your own maps
+
+```python
+from mapres import datamap
+
+
+@datamap.braces.callable(namespace='format')
+class Format:
+    def duration(self, seconds):
+        return f'{seconds // 3600}h {seconds % 3600 // 60}m'
+
+
+resolver.layers.add_layer(Format)
+resolver.res('up {{duration(uptime)}}', uptime=11520)   # 'up 3h 12m'
+```
+
+### Time and colors
+
+```python
+from mapres import rprint, setGlobalMaps
+
+setGlobalMaps(maps.time('Europe/Berlin'), maps.ascii_colors, syntaxes=['percents', 'angles'])
+rprint('%hh%:%mm% <green>Server started<reset>')
+```
+
+### Config files
+
+`config.yaml`:
+
+```yaml
+server:
+  name: Survival  # shown in the lobby
+  mode: creative
+```
+
+```python
+from typing import Literal
+
+from mapres import loadConfig
+
+
+@datamap.braces.config
+class Config:
+    name: str = 'server.name'
+    mode: Literal['survival', 'creative'] = 'server.mode'
+
+
+config = loadConfig(Config, runtime_path='config.yaml')
+config.mode                        # 'creative'
+
+config.name = 'Hub'
+config.addKey('server.region', 'EU', comment='EU or US')
+config.save()                      # the user's comments and formatting stay
+```
+
+### Missing keys
+
+A missing key raises an error by default. A datamap can choose otherwise:
+
+```python
+@datamap.braces(missing_key='silent')     # or 'placeholder', 'error'
+class Messages:
+    hello: str = 'Hello'
+
+
+resolver.res('{{nobody}}')                                    # raises MissingKeyError
+resolver.res('{{hello}} {{nobody}}', extra_maps=Messages)     # 'Hello {{nobody}}'
+```
+
+## Documentation
+
+- **[Tutorials](docs/tutorials/README.md)**: 13 tutorials in three tracks (templates, datamaps, config)
+- **[Reference guides](docs/README.md)**: [Templates](docs/templates.md),
+  [Functions](docs/functions.md), [Datamaps](docs/datamaps.md), [Config](docs/config.md)
+
+## Development
+
+```bash
+pip install -e .[dev]
+pytest
+```
+
+The tests also run the code in this README and in `docs/`, and compare the results with
+what the pages say.
+
+## License
+
+GPL-3.0, see [LICENSE](LICENSE).

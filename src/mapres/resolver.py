@@ -1,10 +1,25 @@
-from .tokenizer import Tokenizer
+from .tokenizer import DELIMITERS, Tokenizer
 from .parser import Parser
 from .evaluator import Evaluator
 from .layers import LayerStack
 from .cache import LRUCache
 from .exceptions import MapResError
-from collections.abc import Mapping
+
+
+_SYNTAX_NAMES = [name for name, *_ in DELIMITERS]
+
+
+def _check_syntaxes(syntaxes):
+    if syntaxes is None:
+        return None
+    syntaxes = frozenset([syntaxes] if isinstance(syntaxes, str) else syntaxes)
+    unknown = syntaxes.difference(_SYNTAX_NAMES)
+    if unknown:
+        raise ValueError(
+            f'Unknown syntaxes: {", ".join(sorted(map(repr, unknown)))} '
+            f'(choose from {", ".join(_SYNTAX_NAMES)})'
+        )
+    return syntaxes
 
 
 class MapResolver:
@@ -19,17 +34,22 @@ class MapResolver:
         - nested tokens (single argument)
         - multiple map layers
         - ctx fallback
-        - caching (optional)
+        - caching of parsed templates (optional)
         - per-map missing-key modes via __missing_key__
     '''
 
-    def __init__(self, layers=None, cache: bool = False, cache_size: int = 1024):
+    def __init__(self, layers=None, cache: bool = False, cache_size: int = 1024, syntaxes=None):
+        '''
+        syntaxes: names of the delimiters to treat as tokens, such as
+            ['braces', 'angles']. Everything else is plain text. Default: all.
+        '''
+        self.syntaxes = _check_syntaxes(syntaxes)
         self.layers = layers or LayerStack()
         self.cache_enabled = cache
         self.cache = LRUCache(cache_size) if cache else None
 
     # public api
-    def res(self, text: str, *, extra_maps=None, override_maps=None, **ctx) -> str:
+    def res(self, text: str, /, *, extra_maps=None, override_maps=None, **ctx) -> str:
         '''
         Resolve a template string using:
             - tokenizer
@@ -46,37 +66,18 @@ class MapResolver:
         try:
             layerstack = self._build_layerstack(extra_maps, override_maps)
 
-            # caching
-            cache_key = None
-            if self.cache_enabled:
-                map_signature = self._cache_map_signature(layerstack)
-                if map_signature is not None:
-                    cache_key = (text, self._freeze(ctx), map_signature)
-                    cached = self.cache.get(cache_key)
-                    if cached is not None:
-                        return cached
-
-            # build working layerstack
             # determine missing-key mode
             missing_mode = self._resolve_missing_key_mode(layerstack)
 
-            # tokenize
-            tokens = Tokenizer(text).tokenize()
-
-            # parse
-            ast = Parser(tokens).parse()
+            ast = self._parse(text)
 
             # evaluate
-            evaluator = Evaluator(layerstack, ctx, missing_key_mode=missing_mode)
-            result = evaluator.evaluate(ast)
+            evaluator = Evaluator(
+                layerstack, ctx, missing_key_mode=missing_mode, syntaxes=self.syntaxes
+            )
+            return evaluator.evaluate(ast)
 
-            # store cache
-            if self.cache_enabled and cache_key is not None:
-                self.cache.set(cache_key, result)
-
-            return result
-
-        except MapResError as exc:
+        except MapResError:
             # propagate MapResError as-is
             raise
 
@@ -84,62 +85,24 @@ class MapResolver:
             # wrap any other exception
             raise MapResError(f'Resolver error: {exc}') from exc
 
-    def _freeze(self, value):
-        if isinstance(value, Mapping):
-            items = []
-            for key, item in value.items():
-                frozen_key = self._freeze(key)
-                frozen_item = self._freeze(item)
-                if frozen_key is None or frozen_item is None:
-                    return None
-                items.append((frozen_key, frozen_item))
-            return ('mapping', tuple(sorted(items, key=repr)))
-        if isinstance(value, (list, tuple)):
-            items = tuple(self._freeze(item) for item in value)
-            if any(item is None for item in items):
-                return None
-            return (type(value).__name__, items)
-        if isinstance(value, (set, frozenset)):
-            items = tuple(self._freeze(item) for item in value)
-            if any(item is None for item in items):
-                return None
-            return (type(value).__name__, tuple(sorted(items, key=repr)))
-        if value is None:
-            return ('NoneType',)
-        if type(value) in (str, int, float, bool, bytes):
-            return (type(value).__qualname__, value)
-        return None
-
-    def _cache_map_signature(self, layerstack):
-        signature = []
-        for map_ in layerstack.all_maps():
-            if getattr(map_, '__mode__', None) == 'dynamic':
-                return None
-            if hasattr(map_, 'as_map'):
-                data = map_.as_map()
-            elif isinstance(map_, Mapping):
-                data = map_
-            else:
-                return None
-            metadata = (
-                getattr(map_, '__syntax__', None),
-                getattr(map_, '__missing_key__', None),
-                getattr(map_, '__recursive__', None),
-                getattr(map_, '__max_depth__', None),
-            )
-            frozen_data = self._freeze(data)
-            if frozen_data is None:
-                return None
-            signature.append((metadata, frozen_data))
-        return tuple(signature)
+    def _parse(self, text: str):
+        # Parsing depends only on the text, so a cached template can never go
+        # stale. Results can: maps, ctx and callables may change between calls.
+        key = (text, self.syntaxes)
+        ast = self.cache.get(key) if self.cache_enabled else None
+        if ast is None:
+            ast = Parser(Tokenizer(text, syntaxes=self.syntaxes).tokenize()).parse()
+            if self.cache_enabled:
+                self.cache.set(key, ast)
+        return ast
 
     # layerstack building
     def _build_layerstack(self, extra_maps, override_maps):
         '''
         Build a temporary layerstack for this resolution call.
         Supports:
-            - override maps (priority 0)
-            - extra maps (priority 999)
+            - override maps (before every layer)
+            - extra maps (after every layer)
             - normal layers (existing priorities)
         '''
 
@@ -159,7 +122,7 @@ class MapResolver:
         '''
         Determine missing-key mode from maps in the given layerstack.
 
-        First map that defines __missing_key__ wins.
+        First map declared with missing_key=... wins.
         Defaults to 'error' if none are set.
         '''
         for m in layerstack.all_maps():
@@ -172,14 +135,18 @@ class MapResolver:
 # simple global usage
 _DEFAULT_RESOLVER = MapResolver()
 
-def setGlobalMaps(*maps, priority=0):
+def setGlobalMaps(*maps, priority=0, syntaxes=None):
     '''
     Register one or more global maps.
     Supports:
         - classes
         - instances
         - lists/tuples of maps
+
+    syntaxes limits which delimiters res() and rprint() treat as tokens.
     '''
+    if syntaxes is not None:
+        _DEFAULT_RESOLVER.syntaxes = _check_syntaxes(syntaxes)
 
     flat = []
 
@@ -194,13 +161,14 @@ def setGlobalMaps(*maps, priority=0):
         _DEFAULT_RESOLVER.layers.add_layer(m, priority=priority)
 
 
-def res(text: str, **ctx) -> str:
+def res(text: str, /, **ctx) -> str:
     '''Simple global resolution.'''
     return _DEFAULT_RESOLVER.res(text, **ctx)
 
-def rprint(text: str, *args, sep=' ', end='\n', file=None, flush=False, **ctx) -> None:
-    '''Simple global resolution and print.'''
-    print(res(text, **ctx), *args, sep=sep, end=end, file=file, flush=flush)
+def rprint(*args, sep=' ', end='\n', file=None, flush=False, **ctx) -> None:
+    '''Print like print(), resolving every string argument first.'''
+    resolved = [res(arg, **ctx) if isinstance(arg, str) else arg for arg in args]
+    print(*resolved, sep=sep, end=end, file=file, flush=flush)
 
 res.setGlobalMaps = setGlobalMaps
 rprint.setGlobalMaps = setGlobalMaps

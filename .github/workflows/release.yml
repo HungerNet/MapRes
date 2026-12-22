@@ -11,7 +11,12 @@ permissions:
   id-token: write
 
 jobs:
+  tests:
+    if: ${{ !contains(github.event.head_commit.message, 'Merge pull request') }}
+    uses: ./.github/workflows/tests.yml
+
   release:
+    needs: tests
     runs-on: ubuntu-latest
     if: ${{ !contains(github.event.head_commit.message, 'Merge pull request') }}
 
