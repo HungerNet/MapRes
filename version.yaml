@@ -1,5 +1,5 @@
 run: true
-version: '3-beta.11'
+version: '3-beta.12'
 description: |
   Added
   - Fallbacks and conditions: `default()`, `if()`, `exists()`, `and()`, `or()`, `not()` and comparisons (`maps.logic`)
