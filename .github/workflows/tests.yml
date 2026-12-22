@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        os: [ubuntu-24.04]  # ubuntu-latest (26.04) has no Python 3.9
         python-version: ['3.9', '3.11', '3.14']
         include:
           # file encodings, line endings and time zones differ on Windows
