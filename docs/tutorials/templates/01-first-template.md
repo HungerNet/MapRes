@@ -14,8 +14,10 @@ Welcome Alex to Survival!
 ## Step 1: install and resolve
 
 ```bash
-pip install mapres
+pip install --pre mapres
 ```
+
+These tutorials are for version 3, which is in beta. `--pre` allows pip to install it.
 
 ```python
 from mapres import res

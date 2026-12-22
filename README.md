@@ -23,10 +23,11 @@ resolver.res("First in: {{default(players.0, 'nobody')}}")                     #
 ## Installation
 
 ```bash
-pip install mapres
+pip install --pre mapres
 ```
 
-Python 3.9+.
+Python 3.9+. Version 3 is in beta: without `--pre`, pip installs the older 2.4, which this
+documentation does not describe.
 
 ## Features
 

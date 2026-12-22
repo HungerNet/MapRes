@@ -1,22 +1,4 @@
 run: true
 version: '3-beta.12'
 description: |
-  Added
-  - Fallbacks and conditions: `default()`, `if()`, `exists()`, `and()`, `or()`, `not()` and comparisons (`maps.logic`)
-  - Simpler calls: `{{round(abs(x), 1)}}` needs no inner delimiters, and keywords accept any argument
-  - List items: `{{players.0}}`, and hyphens in keys: `{{max-players}}`
-  - `syntaxes=` limits a resolver to the delimiters you use
-  - `@lazy` functions that choose which arguments to evaluate
-  - Config: `reload()`, `Literal`, `Enum` and `Path` fields, values reachable by their YAML path
-  - Tutorials and reference guides in `docs/`
-
-  Changed
-  - Only values of maps declared `recursive=True` are resolved again; user text never is
-  - Dynamic maps are read once per `res()`
-  - `maps.time()` uses the system's time zone, and an unknown name raises an error
-  - A null value prints nothing
-  - `rprint()` resolves every string it is given
-  - License: GPL-3.0
-
-  Fixed
-  - Many bugs in tokenizing, caching, calls, and saving config files (comments, quotes and indentation are kept)
+  Install instructions now use `pip install --pre mapres`, because version 3 is in beta. No code changes.
