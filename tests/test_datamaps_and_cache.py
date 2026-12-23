@@ -1,6 +1,7 @@
 import copy
 import pickle
 from decimal import Decimal
+from threading import Thread
 
 from mapres import MapResolver, datamap, loadConfig, maps
 from mapres.cache import LRUCache
@@ -147,3 +148,35 @@ def test_private_names_and_config_fallbacks_are_not_keys(tmp_path):
     config = loadConfig(Config, runtime_path=str(tmp_path / 'config.yaml'))
     assert config.slots == 20
     assert 'fallbacks' not in config.as_map()
+
+
+def test_cache_can_be_shared_between_threads():
+    cache = LRUCache(4)
+    errors = []
+
+    def work(offset):
+        try:
+            for index in range(20_000):
+                cache.set((index + offset) % 7, index)
+                cache.get(index % 7)
+        except Exception as error:
+            errors.append(error)
+
+    threads = [Thread(target=work, args=(offset,)) for offset in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert len(cache.data) == 4
+
+
+def test_resolver_with_a_cache_can_be_copied():
+    resolver = MapResolver(cache=True)
+    resolver.res('a')
+    for copied in (copy.deepcopy(resolver.cache), pickle.loads(pickle.dumps(resolver.cache))):
+        assert copied.data == resolver.cache.data
+        copied.set('b', 1)
+        assert copied.get('b') == 1
+        assert resolver.cache.get('b') is None

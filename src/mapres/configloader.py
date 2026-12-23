@@ -12,7 +12,7 @@ from pathlib import Path, PurePath
 from typing import Any, Literal, Optional, Union, get_args, get_origin, get_type_hints
 
 from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.comments import Comment, CommentedMap, CommentedSeq, Format, LineCol, Tag
 from ruamel.yaml.error import CommentMark
 from ruamel.yaml.scalarbool import ScalarBoolean
 from ruamel.yaml.scalarstring import FoldedScalarString, LiteralScalarString, ScalarString
@@ -41,8 +41,32 @@ def load_yaml(path: str) -> dict:
         raise ConfigValidationError(
             path, 'mapping', data, 'the top level must be a mapping of keys to values'
         )
-    _attach_comments(data)
+    _keep_anchors(data)
+    _attach_comments(data, {(id(parent), key) for parent, key, *_ in _aliases(data)})
     return data
+
+
+def _dump_yaml(document, stream, indentation):
+    yaml = _yaml()
+    mapping, sequence, dash = indentation
+    yaml.indent(mapping=mapping, sequence=sequence, offset=dash)
+    changed = []
+    try:
+        for parent, key, holder, holder_key in _aliases(document):
+            item = parent.ca.items.get(key) if isinstance(parent, CommentedMap) else None
+            if item:
+                # ruamel would replace the comments at the anchor with the ones at the alias
+                changed.append((item, item[2:]))
+                own = holder.ca.items.get(holder_key)
+                if not own:
+                    own = getattr(getattr(parent[key], 'ca', None), 'comment', None)
+                    item[2:] = own[:2] if own else [None, None]
+                else:
+                    item[2:] = own[2:] if isinstance(holder, CommentedMap) else own[:2]
+        yaml.dump(document, stream)
+    finally:
+        for item, comments in changed:
+            item[2:] = comments
 
 
 def _yaml():
@@ -126,13 +150,19 @@ def _prepend_lines(parent, key, lines):
     ] + (item[1] or [])
 
 
-def _attach_comments(parent):
+def _attach_comments(parent, aliases):
     if not isinstance(parent, CommentedMap) or parent.fa.flow_style():
         return
     positions = parent.lc.data or {}
     keys = [key for key in parent if key in positions]
+    for key in keys:
+        if (id(parent), key) in aliases and parent.ca.items.get(key):
+            # ruamel lists the comments at the anchor here once more
+            parent.ca.items[key][2:] = [None, None]
 
     for previous, key in zip(keys, keys[1:]):
+        if (id(parent), previous) in aliases:
+            continue  # what follows an alias is on the next key already
         leaf = _last_leaf(parent, previous)
         eol, below = _read_tail(leaf)
         deeper, above_key = _split_deeper(below, positions[key][1])
@@ -146,10 +176,24 @@ def _attach_comments(parent):
             continue
         first = next((name for name in child if name in (child.lc.data or {})), None)
         item = parent.ca.items.get(key)
-        if first is not None and item:
+        if (id(parent), key) in aliases:
+            continue
+        if first is not None and item and _has_merge(child) and not getattr(child.merge, 'merge_pos', 0):
+            # the comments are above `<<`, which is not a key and keeps them
+            if item[3] and item[3][0].start_mark.line == positions[key][0]:
+                item[2], item[3] = item[3][0], item[3][1:] or None
+        elif first is not None and item:
             if item[3]:
-                lines = _token_lines(item[3])
+                tokens = list(item[3])
                 item[3] = None
+                if tokens[0].start_mark.line == positions[key][0]:
+                    # follows the anchor or tag on the key's own line
+                    eol, _, below = tokens[0].value.partition('\n')
+                    item[2] = CommentToken(eol + '\n', tokens[0].start_mark)
+                    tokens[0] = CommentToken(below, CommentMark(0))
+                    if not below:
+                        del tokens[0]
+                lines = _token_lines(tokens)
                 child.ca.comment = None
                 _prepend_lines(child, first, lines)
             elif isinstance(item[2], CommentToken):
@@ -158,7 +202,98 @@ def _attach_comments(parent):
                     item[2] = CommentToken(eol + '\n', item[2].start_mark)
                     child.ca.comment = None
                     _prepend_lines(child, first, below.splitlines())
-        _attach_comments(child)
+        _attach_comments(child, aliases)
+
+
+# anchor helpers
+#
+# ruamel gives every place that uses an anchor the same object, so an edit in one
+# place would change all of them. A document keeps its anchors until an edit
+# touches a shared block, and then every shared block is written out in full.
+def _keep_anchors(document):
+    '''Write anchors that nothing refers to as well.'''
+    for _, _, value in _places(document):
+        if isinstance(value, (CommentedMap, CommentedSeq)) and value.anchor.value:
+            value.anchor.always_dump = True
+
+
+def _places(node, seen=None):
+    '''Every (container, key, value) in the order of the file, without what `<<` adds.'''
+    seen = set() if seen is None else seen
+    if not isinstance(node, (CommentedMap, CommentedSeq)) or id(node) in seen:
+        return
+    seen.add(id(node))
+    if isinstance(node, CommentedMap):
+        own = getattr(node, '_ok', node)
+        items = [(key, value) for key, value in node.items() if key in own]
+    else:
+        items = list(enumerate(node))
+    for key, value in items:
+        yield node, key, value
+        yield from _places(value, seen)
+
+
+def _aliases(document):
+    '''Every alias as (container, key, container with the anchor, key of the anchor).'''
+    anchors = {}
+    for parent, key, value in _places(document):
+        anchor = value.yaml_anchor() if hasattr(value, 'yaml_anchor') else None
+        if anchor is None or not anchor.value:
+            continue
+        if id(value) in anchors:
+            yield (parent, key, *anchors[id(value)])
+        else:
+            anchors[id(value)] = parent, key
+
+
+def _shared_nodes(document):
+    '''The ids of mappings and lists that are used in more than one place.'''
+    seen, shared = set(), set()
+
+    def visit(node):
+        if not isinstance(node, (CommentedMap, CommentedSeq)):
+            return
+        if id(node) in seen:
+            shared.add(id(node))
+            return
+        seen.add(id(node))
+        merged = _has_merge(node)
+        for child in list(node.values() if isinstance(node, CommentedMap) else node):
+            visit(child)
+        if merged:
+            # what a mapping gets with `<<` depends on the mapping it comes from
+            shared.update(_merge_sources(node))
+
+    visit(document)
+    return shared
+
+
+def _has_merge(node):
+    return isinstance(node, CommentedMap) and bool(_merge_sources(node))
+
+
+def _merge_sources(node):
+    merge = getattr(node, 'merge', None) or ()
+    if isinstance(getattr(merge, 'value', None), (list, tuple)):
+        merge = merge.value
+    sources = [item[1] if isinstance(item, tuple) else item for item in merge]
+    return {id(source) for source in sources if isinstance(source, Mapping)}
+
+
+def _independent(value):
+    '''A copy that shares nothing with other places, and looks the same otherwise.'''
+    if isinstance(value, CommentedMap):
+        copy = CommentedMap()
+        for key, item in value.items():
+            copy[key] = _independent(item)
+    elif isinstance(value, CommentedSeq):
+        copy = CommentedSeq(_independent(item) for item in value)
+    else:
+        return value
+    for attribute in (Comment.attrib, Format.attrib, LineCol.attrib, Tag.attrib):
+        if hasattr(value, attribute):
+            setattr(copy, attribute, deepcopy(getattr(value, attribute)))
+    return copy
 
 
 def _to_yaml(value, previous=None):
@@ -209,10 +344,15 @@ def _indentation(*documents):
             child = node.get(key)
             if not isinstance(child, (CommentedMap, CommentedSeq)) or not child or child.fa.flow_style():
                 continue
-            if isinstance(child, CommentedMap) and mapping is None:
-                mapping = child.lc.col - position[1]
+            if isinstance(child, CommentedMap) and mapping is None and child.lc.data:
+                # the position of the child itself is that of its anchor or tag, if it has one
+                column = min(place[1] for place in child.lc.data.values())
+                mapping = column - position[1] if column > position[1] else None
             elif isinstance(child, CommentedSeq) and sequence is None and child.lc.data:
-                sequence = child.lc.data[0][1] - position[1], child.lc.col - position[1]
+                item = child.lc.data[0][1]
+                # after an anchor or tag, the position of the first dash is not known
+                dash = child.lc.col if child.lc.line != position[0] else max(item - 2, position[1])
+                sequence = item - position[1], dash - position[1]
             visit(child)
 
     for document in documents:
@@ -247,6 +387,18 @@ def merge_dicts(defaults: dict, overrides: dict) -> dict:
         if overrides.ca.end:
             merged.ca.end = deepcopy(overrides.ca.end)
     return merged
+
+
+def _covers(document, defaults):
+    '''Whether a document has every key of the defaults.'''
+    return all(
+        key in document and (
+            not isinstance(value, Mapping)
+            or not isinstance(document[key], Mapping)
+            or _covers(document[key], value)
+        )
+        for key, value in defaults.items()
+    )
 
 
 def _type_name(annotation):
@@ -417,6 +569,13 @@ def convert_value(value, annotation, path='<value>'):
     raise _validation_error(path, annotation, value)
 
 
+def _fallback(fallbacks, name, annotation, path):
+    '''The converted fallback of a field, or _MISSING.'''
+    if not fallbacks or not hasattr(fallbacks, name):
+        return _MISSING
+    return convert_value(deepcopy(getattr(fallbacks, name)), annotation, path)
+
+
 # raw namespace
 class RawNamespace:
     '''
@@ -476,6 +635,24 @@ class ConfigEditor:
             for field in fields(schema)
             if field.init and not field.name.startswith('__') and isinstance(field.default, str)
         }
+        self.removed_fields = set()
+
+    def _separate(self, path=None):
+        '''Write shared blocks out in full if an edit of a path, or of anything, would touch them.'''
+        shared = _shared_nodes(self.document)
+        if not shared:
+            return
+        if path is not None:
+            node = self.document
+            touched = False
+            for part in self._parts(path):
+                node = node.get(part) if isinstance(node, Mapping) else None
+                touched = touched or id(node) in shared
+            if not touched:
+                return
+        for key in list(self.document):
+            self.document[key] = _independent(self.document[key])
+        _attach_comments(self.document, set())
 
     def _parts(self, path):
         if not isinstance(path, str) or not path or any(not part for part in path.split('.')):
@@ -510,6 +687,7 @@ class ConfigEditor:
 
     def _store(self, path, value, position=None):
         '''Write a value and reload the fields it affects, or change nothing.'''
+        self._separate(path)
         parent, key = self._parent(path)
         field_name = self.path_fields.get(path)
         if field_name:
@@ -542,6 +720,7 @@ class ConfigEditor:
     def _sync_fields(self, path):
         '''Reload every field at, inside or around an edited path.'''
         values = {}
+        is_shared = bool(_shared_nodes(self.document))
         for name, field_path in self.field_paths.items():
             if not (
                 f'{field_path}.'.startswith(f'{path}.') or f'{path}.'.startswith(f'{field_path}.')
@@ -549,11 +728,25 @@ class ConfigEditor:
                 continue
             value = deep_get(self.document, field_path, _MISSING)
             if value is _MISSING:
-                values[name] = None
+                # as if the file was loaded without the key
+                value = self._fallback(name)
+                values[name] = None if value is _MISSING else value
             else:
+                if is_shared:
+                    value = _independent(value)
                 values[name] = convert_value(value, self.field_types[name], field_path)
+                self.removed_fields.discard(name)
         for name, value in values.items():
             object.__setattr__(self.config, name, value)
+
+    def _fallback(self, name):
+        return _fallback(
+            self.config.fallbacks, name, self.field_types[name], self.field_paths[name]
+        )
+
+    def _stays_removed(self, name, path, value):
+        '''Whether a key was removed and its field was not set to something else since.'''
+        return name in self.removed_fields and not self._exists(path) and value == self._fallback(name)
 
     def _is_unchanged(self, path, value, annotation):
         try:
@@ -635,6 +828,7 @@ class ConfigEditor:
 
     def add_key(self, path, value, comment=None, blank_lines_before=0, blank_lines_after=0):
         self._validate_blank_lines(blank_lines_before, blank_lines_after)
+        self._separate(None if blank_lines_after else path)
         parent, key = self._parent(path)
         if key in parent:
             raise KeyError(f'Config key already exists: {path}')
@@ -653,6 +847,7 @@ class ConfigEditor:
         self._validate_blank_lines(blank_lines_before, blank_lines_after)
         if (before is None) == (after is None):
             raise ValueError('Provide exactly one of before or after')
+        self._separate(None if blank_lines_after else path)
         parent, key = self._parent(path)
         if key in parent:
             raise KeyError(f'Config key already exists: {path}')
@@ -671,9 +866,10 @@ class ConfigEditor:
         return value
 
     def remove_key(self, path):
-        parent, key = self._parent(path)
-        if key not in parent:
+        if not self._exists(path):
             raise KeyError(path)
+        self._separate()
+        parent, key = self._parent(path)
         value = parent[key]
         following = self._next_key(parent, key)
         parent_path = self._path_for_parent(parent)
@@ -719,6 +915,10 @@ class ConfigEditor:
                 CommentToken(line.strip() + '\n', CommentMark(0))
                 for token in end for line in token.value.splitlines()
             ]
+        self.removed_fields.update(
+            name for name, field_path in self.field_paths.items()
+            if f'{field_path}.'.startswith(f'{path}.')
+        )
         self._sync_fields(path)
         return value
 
@@ -743,6 +943,7 @@ class ConfigEditor:
         return lines[:start], lines[start:]
 
     def add_comment(self, path, text, blank_lines_before=0, blank_lines_after=0):
+        self._separate(path)
         parent, key = self._parent(path)
         if key not in parent:
             raise KeyError(path)
@@ -755,6 +956,7 @@ class ConfigEditor:
         if (before is None) == (after is None):
             raise ValueError('Provide exactly one of before or after')
         anchor = before if before is not None else after
+        self._separate()
         parent, key = self._parent(anchor)
         if key not in parent:
             raise KeyError(anchor)
@@ -775,6 +977,7 @@ class ConfigEditor:
             ])
 
     def remove_comment(self, path, text=None):
+        self._separate()
         parent, key = self._parent(path)
         if key not in parent:
             raise KeyError(path)
@@ -859,19 +1062,19 @@ class ConfigEditor:
                     )
                 if self._is_unchanged(path, value, annotation):
                     continue  # leave untouched values exactly as written
+                if self._stays_removed(field_name, path, value):
+                    continue
                 if self._exists(path) or value is not None:
                     updates.append((field_name, path, convert_value(value, annotation, path)))
         for field_name, path, value in updates:
+            self._separate(path)
             parent, key = self._parent(path, create=True)
             previous = parent.get(key)
             parent[key] = self._styled(previous, _to_yaml(value, previous))
-            value = convert_value(parent[key], self.field_types[field_name], path)
-            object.__setattr__(self.config, field_name, value)
+        for _, path, _ in updates:
+            self._sync_fields(path)  # other fields may contain the same key
         stream = StringIO()
-        yaml = _yaml()
-        mapping, sequence, dash = self.indentation
-        yaml.indent(mapping=mapping, sequence=sequence, offset=dash)
-        yaml.dump(self.document, stream)
+        _dump_yaml(self.document, stream, self.indentation)
         target = os.path.realpath(self.runtime_path)  # keep a symlinked config a symlink
         directory = os.path.dirname(target)
         existing_mode = None
@@ -968,7 +1171,11 @@ def loadConfig(schema, runtime_path: Optional[str] = None):
     raw = load_yaml(abs_default) if abs_default and os.path.exists(abs_default) else CommentedMap()
     runtime = load_yaml(abs_runtime)
     indentation = _indentation(runtime, raw)
-    raw = merge_dicts(raw, runtime)
+    if _covers(runtime, raw) and not _has_merge(runtime):
+        raw = runtime  # nothing to add, so the file can stay as it is
+    else:
+        raw = merge_dicts(_independent(raw), _independent(runtime))
+    is_shared = bool(_shared_nodes(raw))
     values = {}
 
     # 5. Load fallback class from the schema, or from the same module
@@ -997,13 +1204,14 @@ def loadConfig(schema, runtime_path: Optional[str] = None):
             yaml_value = deep_get(raw, yaml_path, _MISSING)
 
         if yaml_value is not _MISSING:
+            if is_shared:
+                yaml_value = _independent(yaml_value)
             values[f.name] = convert_value(yaml_value, annotation, yaml_path)
         else:
             # fallback from fallback class
-            if fallbacks and hasattr(fallbacks, f.name):
-                values[f.name] = convert_value(
-                    getattr(fallbacks, f.name), annotation, yaml_path
-                )
+            fallback = _fallback(fallbacks, f.name, annotation, yaml_path)
+            if fallback is not _MISSING:
+                values[f.name] = fallback
             elif _allows_none(annotation):
                 values[f.name] = None
             else:

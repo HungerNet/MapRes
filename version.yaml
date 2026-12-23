@@ -1,4 +1,7 @@
 run: true
 version: '3-beta.13'
 description: |
-  Install instructions now use `pip install --pre mapres`, because version 3 is in beta. No code changes.
+  - Saving a config keeps its YAML anchors, aliases and `<<` as long as no shared block is edited. Before, every save wrote them out as copies, and could change the indentation of the file.
+  - A config that has all keys of the packaged defaults keeps its own key order and removed comments
+  - `removeKey()` on a field with a fallback brings the fallback back, and `save()` works afterwards
+  - `MapResolver(cache=True)` can be shared between threads

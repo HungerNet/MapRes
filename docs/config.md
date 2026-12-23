@@ -125,6 +125,11 @@ config.motd    # 'Hello'
 
 - Comments, quotes, key order, indentation and line endings are preserved, and values you did not
   change stay exactly as written.
+- Anchors, aliases and `<<` are preserved until you edit a shared block, remove a key, or insert or
+  remove a comment. The shared blocks are then written out in full, so an edit only changes the
+  place it names. This also happens when keys of a packaged default file are added to the config.
+- A field with a fallback goes back to it when its key is removed, and the key stays out of the file
+  until you set the field to something else.
 - Saving replaces the file in one step, so a crash cannot leave half a file.
 - `reload()` discards unsaved changes. If the file is invalid it raises an error and the current
   values stay.
