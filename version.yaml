@@ -1,5 +1,5 @@
 run: true
-version: '3-beta.13'
+version: '3-beta.14'
 description: |
   - Saving a config keeps its YAML anchors, aliases and `<<` as long as no shared block is edited. Before, every save wrote them out as copies, and could change the indentation of the file.
   - A config that has all keys of the packaged defaults keeps its own key order and removed comments
