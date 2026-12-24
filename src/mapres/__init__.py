@@ -11,7 +11,7 @@ from .resolver import MapResolver, res, rprint, setGlobalMaps
 from .datamap import DataMap, datamap, lazy, syntax
 from .layers import Layer, LayerStack
 from .configloader import loadConfig
-from .exceptions import ConfigValidationError, MapResError, MissingKeyError
+from .exceptions import ConfigChangedError, ConfigValidationError, MapResError, MissingKeyError
 
 # maps
 from .maps.color import ColorMap, ascii_colors, mc_colors, strip_colors
@@ -61,6 +61,7 @@ __all__ = [
     'LayerStack',
     'setGlobalMaps',
     'loadConfig',
+    'ConfigChangedError',
     'ConfigValidationError',
     'MapResError',
     'MissingKeyError',

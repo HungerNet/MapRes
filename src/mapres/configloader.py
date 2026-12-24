@@ -17,7 +17,7 @@ from ruamel.yaml.error import CommentMark
 from ruamel.yaml.scalarbool import ScalarBoolean
 from ruamel.yaml.scalarstring import FoldedScalarString, LiteralScalarString, ScalarString
 from ruamel.yaml.tokens import CommentToken
-from .exceptions import ConfigValidationError
+from .exceptions import ConfigChangedError, ConfigValidationError
 
 
 _MISSING = object()
@@ -145,9 +145,25 @@ def _token_lines(tokens):
 
 def _prepend_lines(parent, key, lines):
     item = parent.ca.items.setdefault(key, [None, None, None, None])
-    item[1] = [
-        CommentToken(line.strip() + '\n', CommentMark(_indent(line))) for line in lines
-    ] + (item[1] or [])
+    item[1] = _comment_tokens(lines) + (item[1] or [])
+
+
+def _comment_tokens(lines):
+    return [CommentToken(line.strip() + '\n', CommentMark(_indent(line))) for line in lines]
+
+
+def _split_attached(lines):
+    '''Split comments above a key into (unrelated, attached).
+
+    A block separated from the key's own comment by a blank line, such as a
+    section heading, is unrelated.
+    '''
+    start = len(lines)
+    while start and not lines[start - 1].strip():
+        start -= 1
+    while start and lines[start - 1].strip():
+        start -= 1
+    return lines[:start], lines[start:]
 
 
 def _attach_comments(parent, aliases):
@@ -372,33 +388,186 @@ def deep_get(data: dict, path: str, default=None):
     return cur
 
 
-def merge_dicts(defaults: dict, overrides: dict) -> dict:
-    merged = deepcopy(defaults) if isinstance(defaults, CommentedMap) else CommentedMap(deepcopy(defaults))
-    for key, value in overrides.items():
-        if isinstance(merged.get(key), Mapping) and isinstance(value, Mapping):
-            merged[key] = merge_dicts(merged[key], value)
-        else:
-            merged[key] = deepcopy(value)
-        if isinstance(overrides, CommentedMap) and key in overrides.ca.items:
-            merged.ca.items[key] = deepcopy(overrides.ca.items[key])
-    if isinstance(overrides, CommentedMap):
-        if overrides.ca.comment:
-            merged.ca.comment = deepcopy(overrides.ca.comment)
-        if overrides.ca.end:
-            merged.ca.end = deepcopy(overrides.ca.end)
-    return merged
+class _DefaultsMerger:
+    '''
+    Adds what a user's document is missing from the packaged defaults.
 
+    The document is changed in place, so its key order and comments stay. New keys
+    go next to the same neighbours as in the defaults and bring their comments.
 
-def _covers(document, defaults):
-    '''Whether a document has every key of the defaults.'''
-    return all(
-        key in document and (
-            not isinstance(value, Mapping)
-            or not isinstance(document[key], Mapping)
-            or _covers(document[key], value)
+    replaced: paths of sections the document replaces as a whole
+    nullable: paths where null is a value, and not just a section left empty
+    '''
+    def __init__(self, document, defaults, indentation, replaced=(), nullable=()):
+        self.document = document
+        self.defaults = defaults
+        self.indentation = indentation
+        self.replaced = frozenset(replaced)
+        self.nullable = frozenset(nullable)
+
+    def is_needed(self):
+        return self._is_needed(self.document, self.defaults, ())
+
+    def _is_needed(self, node, defaults, parents):
+        for key, default in defaults.items():
+            path = (*parents, str(key))
+            if key not in node or self._is_empty_section(node[key], default, path):
+                return True
+            if self._is_merged(node[key], default, path) and self._is_needed(node[key], default, path):
+                return True
+        return False
+
+    def _is_merged(self, value, default, path):
+        return (
+            isinstance(value, Mapping) and isinstance(default, Mapping)
+            and '.'.join(path) not in self.replaced
         )
-        for key, value in defaults.items()
-    )
+
+    def _is_empty_section(self, value, default, path):
+        '''Whether a key is written without the content that a section must have.'''
+        if value is None:
+            return isinstance(default, Mapping) and '.'.join(path) not in self.nullable
+        return self._is_merged(value, default, path) and not value and bool(default)
+
+    def merge(self):
+        self._merge(self.document, self.defaults, (), None, False)
+
+    def _merge(self, node, defaults, parents, following, in_flow):
+        '''following: the (container, key) written after this node, or None at the end.'''
+        in_flow = in_flow or bool(node.fa.flow_style())
+        # read first, because comments move with the keys
+        gaps = self._gaps(defaults)
+        previous = _MISSING
+        for key, default in defaults.items():
+            path = (*parents, str(key))
+            if key not in node:
+                self._insert(node, defaults, key, previous, gaps.get(key, 0), len(parents), following, in_flow)
+            elif self._is_empty_section(node[key], default, path):
+                if '.'.join(path) in self.replaced:
+                    default = CommentedMap()
+                self._fill(node, defaults, key, default, len(parents), following, in_flow)
+            elif self._is_merged(node[key], default, path):
+                self._merge(node[key], default, path, self._after(node, key, following), in_flow)
+            previous = key
+
+    def _gaps(self, defaults):
+        '''Blank lines above the keys that have no comment.'''
+        gaps = {}
+        keys = list(defaults)
+        for previous, key in zip(keys, keys[1:]):
+            below = _read_tail(_last_leaf(defaults, previous))[1]
+            gaps[key] = len(below) if not any(line.strip() for line in below) else 0
+        return gaps
+
+    def _after(self, node, key, following):
+        keys = list(node)
+        index = keys.index(key) + 1
+        return (node, keys[index]) if index < len(keys) else following
+
+    def _column(self, node, depth):
+        positions = node.lc.data or {}
+        return next((positions[key][1] for key in node if key in positions), self.indentation[0] * depth)
+
+    def _position(self, node, defaults, previous):
+        keys = list(node)
+        if previous is not _MISSING:
+            return keys.index(previous) + 1
+        neighbour = next((key for key in defaults if key in node), _MISSING)
+        if neighbour is _MISSING:
+            return len(keys)
+        position = keys.index(neighbour)
+        if position == 0 and node is self.document and (node.ca.comment or [None, None])[1]:
+            return 1  # the file header must stay at the top, with the key below it
+        return position
+
+    def _insert(self, node, defaults, key, previous, gap, depth, following, in_flow):
+        position = self._position(node, defaults, previous)
+        if in_flow:
+            node.insert(position, key, _without_comments(defaults[key]))
+            return
+
+        column = self._column(node, depth)
+        default_column = self._column(defaults, depth)
+        above, tail = [], []
+        if position:
+            # what follows the section, such as a blank line, must follow the new key
+            before = list(node)[position - 1]
+            leaf = _last_leaf(node, before)
+            eol, below = _read_tail(leaf)
+            inside, tail = _split_deeper(below, column)
+            if tail:
+                _write_tail(leaf, eol, inside)
+            # a text block as the new value would swallow comments that are indented deeper
+            above = self._take_deeper(self._after(node, before, following), column)
+
+        item = defaults.ca.items.get(key) or [None, None, None, None]
+        own = _token_lines(item[1])
+        if defaults is self.defaults and key == next(iter(defaults)):
+            header = (defaults.ca.comment or [None, None])[1]
+            own = _split_attached(_token_lines(header))[1] + own
+        own = own or [''] * gap
+        while own and not position and not own[0].strip():
+            own = own[1:]
+        above += [
+            ' ' * max(_indent(line) + column - default_column, 0) + line.strip() for line in own
+        ]
+
+        node.insert(position, key, defaults[key])
+        node.ca.items[key] = [item[0], None, *item[2:]]
+        self._end_with(node, key, default_column, tail)
+        if above:
+            _prepend_lines(node, key, above)
+
+    def _fill(self, node, defaults, key, section, depth, following, in_flow):
+        '''Give a section that was left empty its content.'''
+        if in_flow or not section:
+            node[key] = _without_comments(section)
+            return
+        column = self._column(node, depth)
+        leaf = node, key, 2
+        eol, below = _read_tail(leaf)
+        if below:
+            _write_tail(leaf, eol, [])
+        inside, tail = _split_deeper(below, column)
+        inside += self._take_deeper(self._after(node, key, following), column)
+        node[key] = section
+        self._end_with(node, key, self._column(defaults, depth), tail)
+        if inside:
+            _prepend_lines(section, next(iter(section)), inside)
+
+    def _end_with(self, node, key, default_column, tail):
+        '''Replace what followed a key in the defaults with what follows it in the document.'''
+        leaf = _last_leaf(node, key)
+        eol, below = _read_tail(leaf)
+        if below or tail:
+            _write_tail(leaf, eol, _split_deeper(below, default_column)[0] + tail)
+
+    def _take_deeper(self, following, column):
+        '''Remove and return comments of an empty section, which ruamel keeps on the next key.'''
+        if following:
+            node, key = following
+            item = node.ca.items.get(key)
+            tokens = item[1] if item else None
+        else:
+            tokens = self.document.ca.end
+        deeper, rest = _split_deeper(_token_lines(tokens), column)
+        if not deeper:
+            return []
+        if following:
+            item[1] = None
+            _prepend_lines(node, key, rest)
+            item[1] = item[1] or None
+        else:
+            self.document.ca.end = _comment_tokens(rest)
+        return deeper
+
+
+def _without_comments(value):
+    if isinstance(value, Mapping):
+        return CommentedMap((key, _without_comments(item)) for key, item in value.items())
+    if isinstance(value, list):
+        return CommentedSeq(_without_comments(item) for item in value)
+    return value
 
 
 def _type_name(annotation):
@@ -449,6 +618,10 @@ def _allows_none(annotation):
     return annotation is type(None) or (
         get_origin(annotation) in _UNION_ORIGINS and type(None) in get_args(annotation)
     )
+
+
+def _accepts_none(annotation):
+    return annotation is Any or annotation is object or _allows_none(annotation)
 
 
 def convert_value(value, annotation, path='<value>'):
@@ -618,12 +791,13 @@ class RawNamespace:
 
 
 class ConfigEditor:
-    def __init__(self, config, schema, document, runtime_path, annotations, indentation=(2, 2, 0)):
+    def __init__(self, config, schema, document, runtime_path, annotations, indentation=(2, 2, 0), content=b''):
         self.config = config
         self.schema = schema
         self.document = document
         self.runtime_path = runtime_path
         self.indentation = indentation
+        self.content = content  # the file as it was last read or written
         self.field_paths = {
             field.name: field.default
             for field in fields(schema)
@@ -880,7 +1054,7 @@ class ConfigEditor:
         column = self._column(parent, key)
         _, below = _split_deeper(_read_tail(_last_leaf(parent, key))[1], column)
         above = _token_lines((parent.ca.items.get(key) or [None, None])[1])
-        lines = self._split_attached(above)[0] + below
+        lines = _split_attached(above)[0] + below
         parent.ca.items.pop(key, None)
 
         del parent[key]
@@ -929,19 +1103,6 @@ class ConfigEditor:
         position = (parent.lc.data or {}).get(key)
         return position[1] if position else self._depth_indent(parent)
 
-    def _split_attached(self, lines):
-        '''Split comments above a key into (unrelated, attached).
-
-        A block separated from the key's own comment by a blank line, such as a
-        section heading, is unrelated.
-        '''
-        start = len(lines)
-        while start and not lines[start - 1].strip():
-            start -= 1
-        while start and lines[start - 1].strip():
-            start -= 1
-        return lines[:start], lines[start:]
-
     def add_comment(self, path, text, blank_lines_before=0, blank_lines_after=0):
         self._separate(path)
         parent, key = self._parent(path)
@@ -987,7 +1148,7 @@ class ConfigEditor:
         above = item[1] or []
 
         if text is None:
-            unrelated, attached = self._split_attached(_token_lines(above))
+            unrelated, attached = _split_attached(_token_lines(above))
             eol = item[2].value.partition('\n')[0] if isinstance(item[2], CommentToken) else ''
             if not attached and not eol.strip():
                 raise KeyError(f'No comment found for: {path}')
@@ -1050,7 +1211,13 @@ class ConfigEditor:
         if comment and comment[0] is token:
             comment[0] = item[2]
 
-    def save(self):
+    def save(self, overwrite=False):
+        '''
+        Check and write the file.
+
+        Raises ConfigChangedError if somebody else changed the file since it was
+        read, unless overwrite is set.
+        '''
         updates = []
         for field_name, path in self.field_paths.items():
             if path and hasattr(self.config, field_name):
@@ -1077,22 +1244,29 @@ class ConfigEditor:
         _dump_yaml(self.document, stream, self.indentation)
         target = os.path.realpath(self.runtime_path)  # keep a symlinked config a symlink
         directory = os.path.dirname(target)
-        existing_mode = None
-        newline = '\n'
+        newline = '\r\n' if b'\r\n' in self.content else '\n'
+        content = stream.getvalue().replace('\n', newline).encode('utf-8')
+        existing_mode = current = None
         try:
             existing_mode = stat.S_IMODE(os.stat(target).st_mode)
             with open(target, 'rb') as config_file:
-                if b'\r\n' in config_file.read():
-                    newline = '\r\n'
+                current = config_file.read()
         except FileNotFoundError:
             pass
+        if current not in (None, content, self.content) and not overwrite:
+            if content == self.content:
+                return self.runtime_path  # nothing to write, so nothing gets lost
+            raise ConfigChangedError(self.runtime_path)
+        if current == content:
+            self.content = content
+            return self.runtime_path
 
         descriptor, temporary_path = tempfile.mkstemp(
             prefix='.mapres-', suffix='.yaml', dir=directory
         )
         try:
-            with os.fdopen(descriptor, 'w', encoding='utf-8', newline=newline) as config_file:
-                config_file.write(stream.getvalue())
+            with os.fdopen(descriptor, 'wb') as config_file:
+                config_file.write(content)
                 config_file.flush()
                 os.fsync(config_file.fileno())
             if existing_mode is not None:
@@ -1104,8 +1278,8 @@ class ConfigEditor:
             except FileNotFoundError:
                 pass
             raise
+        self.content = content
         return self.runtime_path
-
 
     def reload(self):
         # load first, so an invalid file leaves the current values in place
@@ -1138,6 +1312,8 @@ def loadConfig(schema, runtime_path: Optional[str] = None):
     Loads a config dataclass using:
     - schema.__user_config_path__ for runtime file
     - schema.__default_config_path__ for packaged default
+    - schema.__replace_defaults__ for sections of the packaged default that the
+      runtime file replaces as a whole
     - dataclass defaults as YAML key paths (mode='config')
     - fallback values from a `fallbacks` class nested in the schema or defined
       in its module
@@ -1167,14 +1343,35 @@ def loadConfig(schema, runtime_path: Optional[str] = None):
         else:
             open(abs_runtime, 'a').close()  # create empty file
 
-    # 4. Load packaged defaults, then apply runtime overrides.
-    raw = load_yaml(abs_default) if abs_default and os.path.exists(abs_default) else CommentedMap()
-    runtime = load_yaml(abs_runtime)
-    indentation = _indentation(runtime, raw)
-    if _covers(runtime, raw) and not _has_merge(runtime):
-        raw = runtime  # nothing to add, so the file can stay as it is
-    else:
-        raw = merge_dicts(_independent(raw), _independent(runtime))
+    mode = getattr(schema, '__mode__', None)
+    try:
+        annotations = get_type_hints(schema)
+    except (NameError, TypeError):
+        annotations = {}
+
+    # 4. Load the runtime file, then add what only the packaged defaults have.
+    with open(abs_runtime, 'rb') as f:
+        # read before parsing: a change in between is then noticed by save()
+        content = f.read()
+    raw = load_yaml(abs_runtime)
+    defaults = load_yaml(abs_default) if abs_default and os.path.exists(abs_default) else CommentedMap()
+    indentation = _indentation(raw, defaults)
+    replaced = getattr(schema, '__replace_defaults__', ())
+    merger = _DefaultsMerger(
+        raw, _independent(defaults), indentation,
+        replaced=[replaced] if isinstance(replaced, str) else replaced,
+        nullable=[
+            f.default for f in fields(schema)
+            if isinstance(f.default, str) and _accepts_none(annotations.get(f.name, f.type))
+        ],
+    )
+    if not raw:
+        raw = merger.defaults
+    elif _has_merge(raw) or merger.is_needed():
+        if _shared_nodes(raw):
+            raw = merger.document = _independent(raw)
+            _attach_comments(raw, set())
+        merger.merge()
     is_shared = bool(_shared_nodes(raw))
     values = {}
 
@@ -1185,12 +1382,6 @@ def loadConfig(schema, runtime_path: Optional[str] = None):
         fallbacks = getattr(module, 'fallbacks', None)
 
     # 6. Map YAML → dataclass fields
-    mode = getattr(schema, '__mode__', None)
-    try:
-        annotations = get_type_hints(schema)
-    except (NameError, TypeError):
-        annotations = {}
-
     for f in fields(schema):
         if f.name.startswith('__') or not f.init:
             continue
@@ -1231,7 +1422,7 @@ def loadConfig(schema, runtime_path: Optional[str] = None):
     # 9. Attach raw YAML namespace
     config.raw = RawNamespace(raw, schema)
     config._config_editor = ConfigEditor(
-        config, schema, raw, abs_runtime, annotations, indentation
+        config, schema, raw, abs_runtime, annotations, indentation, content
     )
 
     return config

@@ -34,13 +34,20 @@ config.port    # 25565
 | --- | --- |
 | `__user_config_path__` | the user's file; default `config/config.yaml`, or `loadConfig(runtime_path=...)` |
 | `__default_config_path__` | a default file in your package, relative to the parent of the folder that contains the class's module |
+| `__replace_defaults__` | paths of sections that are not combined with the default file, such as `['commands']` |
 
 With the class in `mybot/configs/main.py`, `__default_config_path__ = 'configs/default.yaml'` is
 `mybot/configs/default.yaml`.
 
 - If the user's file does not exist, the default is copied, or an empty file is created.
 - Values of the user's file win over the default. Keys that only the default has are available at
-  once, and are written to the user's file by the next `save()`.
+  once, and are written to the user's file by the next `save()`. The order and comments of the user's
+  file stay as they are.
+- A section that is left empty, for example because all its keys are commented out, uses the default,
+  unless a field for it accepts null.
+- A key that the user removes comes back, because the default still has it. Name the section in
+  `__replace_defaults__` if users can remove its keys, such as a list of commands. The section in the
+  user's file then counts as it is, and the default is only used if the section is missing.
 - Files are read and written as UTF-8.
 
 ## Fields
@@ -109,7 +116,7 @@ Set a field, or use paths. Nothing is written before `save()`.
 | `addComment(path, text)` | adds a comment above a key |
 | `insertComment(text, before=..., after=...)` | adds a comment next to a key |
 | `removeComment(path, text=None)` | removes matching comments, or without `text` all comments of the key |
-| `save()` | checks and writes the file |
+| `save(overwrite=False)` | checks and writes the file |
 | `reload()` | reads the file again into the same object |
 
 Methods that add something accept `blank_lines_before` and `blank_lines_after`.
@@ -130,6 +137,10 @@ config.motd    # 'Hello'
   place it names. This also happens when keys of a packaged default file are added to the config.
 - A field with a fallback goes back to it when its key is removed, and the key stays out of the file
   until you set the field to something else.
-- Saving replaces the file in one step, so a crash cannot leave half a file.
+- Saving replaces the file in one step, so a crash cannot leave half a file. Without changes, nothing
+  is written.
+- If the file was changed by somebody else since it was read, `save()` raises `ConfigChangedError`
+  and writes nothing. Call `reload()` and make your change again, or `save(overwrite=True)` to replace
+  the file. This also applies to two config objects that use the same file.
 - `reload()` discards unsaved changes. If the file is invalid it raises an error and the current
   values stay.

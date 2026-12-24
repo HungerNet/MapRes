@@ -83,8 +83,14 @@ class DataMap:
     def removeComment(self, path, text=None):
         return self._get_config_editor().remove_comment(path, text)
 
-    def save(self):
-        return self._get_config_editor().save()
+    def save(self, *, overwrite=False):
+        '''
+        Check and write the config file.
+
+        Raises ConfigChangedError if the file was changed by somebody else since it
+        was read. overwrite=True replaces it anyway.
+        '''
+        return self._get_config_editor().save(overwrite)
 
     def reload(self):
         '''Read the config file again. Unsaved changes are discarded.'''

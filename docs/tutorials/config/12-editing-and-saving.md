@@ -128,6 +128,8 @@ config.save() ─► changed values are checked ─► temporary file ─► rep
 - **The file keeps its style:** comments, quotes, key order, indentation, line endings, and
   spellings such as `1.50` or `0x10`.
 - **Saving is atomic.** If the program stops halfway, the old file is still complete.
+- **Changes of others are safe.** If somebody edited the file since it was read, `save()` raises
+  `ConfigChangedError`. Call `reload()` and make your change again.
 - `updateKey()` changes an existing key and `addKey()` creates a new one. Mixing them up
   raises `KeyError`, so a typo cannot create a stray key.
 - Paths work for whole sections too: `config.removeKey('server')`.

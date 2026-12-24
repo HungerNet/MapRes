@@ -113,7 +113,7 @@ config.yaml (runtime) ──┘   the runtime file wins
 
 - **You can ship a default file** with your package. Set `__default_config_path__` on the
   class and MapRes copies it to the runtime path on the first start. After an update, keys
-  that are new in the default are added while the user's own values stay.
+  that are new in the default are added while the user's own values, order and comments stay.
 - **You can give fallback values in code** with a nested class: `class fallbacks: port = 25565`.
 - `config.raw` reads the file's values without conversion, also for keys without a field:
   `config.raw.get('server.host')`.

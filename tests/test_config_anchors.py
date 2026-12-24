@@ -180,7 +180,7 @@ def test_file_that_has_every_default_stays_as_it_is(tmp_path, monkeypatch):
 
     path.write_text('b:\n  x: 1\n')
     loadConfig(Config, runtime_path=str(path)).save()
-    assert path.read_text() == '# About a\na: 1\nb:\n  c: 2\n  x: 1\n'
+    assert path.read_text() == '# About a\na: 1\nb:\n  x: 1\n  c: 2\n'
 
     path.write_text('b: &b\n  c: 3\nd: *b\ne:\n  <<: *b\n')
     loadConfig(Config, runtime_path=str(path)).save()

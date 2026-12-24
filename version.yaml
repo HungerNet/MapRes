@@ -1,7 +1,8 @@
 run: true
 version: '3-beta.14'
 description: |
-  - Saving a config keeps its YAML anchors, aliases and `<<` as long as no shared block is edited. Before, every save wrote them out as copies, and could change the indentation of the file.
-  - A config that has all keys of the packaged defaults keeps its own key order and removed comments
-  - `removeKey()` on a field with a fallback brings the fallback back, and `save()` works afterwards
-  - `MapResolver(cache=True)` can be shared between threads
+  - `save()` raises the new `ConfigChangedError` instead of undoing changes that somebody else made to the file since it was read. `save(overwrite=True)` replaces the file anyway.
+  - New keys of the packaged defaults are added to the user's file without changing its order or bringing back removed comments
+  - A config section that is left empty uses the packaged defaults instead of failing
+  - `__replace_defaults__` names sections of a config whose keys users can remove, such as a list of commands. Before, removed keys always came back from the packaged defaults.
+  - `save()` does not write the file if nothing changed

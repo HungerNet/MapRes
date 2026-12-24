@@ -24,3 +24,13 @@ class ConfigValidationError(MapResError):
         self.path = path
         self.expected = expected
         self.actual = actual
+
+
+class ConfigChangedError(MapResError):
+    '''The config file was changed by somebody else since it was read.'''
+    def __init__(self, path):
+        super().__init__(
+            f'{path!r} was changed since it was read, and saving would undo that. Use reload() '
+            'to read it again without your changes, or save(overwrite=True) to replace it'
+        )
+        self.path = path
