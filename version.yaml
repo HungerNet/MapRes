@@ -1,5 +1,5 @@
 run: true
-version: '3-beta.15'
+version: '3-beta.16'
 description: |
   **Config**
   - All problems of a file are reported at once, with line numbers and suggestions for misspelled keys. Broken YAML raises `ConfigSyntaxError`.
