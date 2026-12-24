@@ -1,5 +1,5 @@
 run: true
-version: '3-beta.14'
+version: '3-beta.15'
 description: |
   - `save()` raises the new `ConfigChangedError` instead of undoing changes that somebody else made to the file since it was read. `save(overwrite=True)` replaces the file anyway.
   - New keys of the packaged defaults are added to the user's file without changing its order or bringing back removed comments
