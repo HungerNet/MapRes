@@ -1,49 +1,119 @@
-import os
 import importlib
+import os
+import re
 import shutil
 import stat
 import tempfile
-from copy import deepcopy
+import warnings
 from collections.abc import Mapping
-from dataclasses import fields
+from copy import deepcopy
 from enum import Enum
 from io import StringIO
-from pathlib import Path, PurePath
-from typing import Any, Literal, Optional, Union, get_args, get_origin, get_type_hints
+from pathlib import PurePath
+from threading import RLock
+from typing import NamedTuple, Optional, Type, TypeVar
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import Comment, CommentedMap, CommentedSeq, Format, LineCol, Tag
-from ruamel.yaml.error import CommentMark
-from ruamel.yaml.scalarbool import ScalarBoolean
+from ruamel.yaml.error import CommentMark, YAMLError
 from ruamel.yaml.scalarstring import FoldedScalarString, LiteralScalarString, ScalarString
 from ruamel.yaml.tokens import CommentToken
-from .exceptions import ConfigChangedError, ConfigValidationError
+
+from .datamap import DataMap
+from .exceptions import (
+    ConfigChangedError, ConfigSyntaxError, ConfigValidationError, ConfigWarning,
+)
+from .schema import (
+    MISSING, accepts_none, allows_none, convert_value, deep_get, holds_sections, is_same,
+    is_section, origin, read_fields, schema_fields, set_origin, type_name, unknown_keys,
+)
 
 
-_MISSING = object()
-_UNION_ORIGINS = [Union]
-try:
-    import types
-    _UNION_ORIGINS.append(types.UnionType)
-except AttributeError:
-    pass
+T = TypeVar('T')
 
 
 # yaml helpers
-def load_yaml(path: str) -> dict:
-    '''Loads a YAML mapping. An empty file is an empty mapping.'''
-    with open(path, 'r', encoding='utf-8-sig') as f:
-        data = _yaml().load(f)
+def load_yaml(path: str, name: Optional[str] = None) -> dict:
+    '''
+    Loads a YAML mapping. An empty file is an empty mapping.
+
+    name: what to call the file in errors
+    '''
+    name = name or path
+    with open(path, 'rb') as f:
+        content = f.read()
+    try:
+        text = content.decode('utf-8-sig')
+    except UnicodeDecodeError as exc:
+        line = content.count(b'\n', 0, exc.start) + 1
+        raise ConfigSyntaxError(name, 'the file is not valid UTF-8', line) from None
+    try:
+        data = _yaml().load(text.replace('\r\n', '\n').replace('\r', '\n'))
+    except YAMLError as exc:
+        error = _syntax_error(name, exc)
+    else:
+        error = None
+    if error:
+        raise error  # without ruamel's error, which would show values of the file
     if data is None:
         return CommentedMap()
     if not isinstance(data, Mapping):
         # returning {} here would let save() overwrite the file's contents
         raise ConfigValidationError(
-            path, 'mapping', data, 'the top level must be a mapping of keys to values'
+            name, 'mapping', data, 'the top level must be a mapping of keys to values'
         )
     _keep_anchors(data)
     _attach_comments(data, {(id(parent), key) for parent, key, *_ in _aliases(data)})
     return data
+
+
+def _syntax_error(name, exc):
+    mark = getattr(exc, 'problem_mark', None) or getattr(exc, 'context_mark', None)
+    reason = getattr(exc, 'problem', None) or 'the file is not valid YAML'
+    # a duplicate key is reported with its values
+    reason = re.sub(r' with value .*', '', reason, flags=re.S)
+    context = getattr(exc, 'context', None)
+    start = getattr(exc, 'context_mark', None)
+    if context and start and 'end of stream' in reason:
+        reason = f'{context}, but the file ends before it is complete'
+        mark = start
+    elif context and start and 'stream end' in reason:
+        reason = f'{context}, but the file ends before the closing bracket'
+        mark = start
+    elif context and context.startswith('while parsing a flow') and start.line != mark.line:
+        reason += f' ({context} that starts in line {start.line + 1})'
+    if "'\\t'" in reason:
+        reason = 'tabs cannot be used for indentation, use spaces'
+    return ConfigSyntaxError(name, reason, mark.line + 1 if mark else None)
+
+
+def _line_of(document, path):
+    '''The line of a path such as `servers[0].port`, or of the closest section that has it.'''
+    line = None
+    node = document
+    while path:
+        if isinstance(node, CommentedSeq):
+            match = re.match(r'\[(\d+)\]', path)
+            key = int(match.group(1)) if match else None
+            if key is None or key >= len(node):
+                break
+            path = path[match.end():]
+        elif isinstance(node, CommentedMap):
+            path = path[1:] if path.startswith('.') else path
+            matches = [
+                key for key in node
+                if path.startswith(str(key)) and path[len(str(key)):][:1] in ('', '.', '[', ' ')
+            ]
+            if not matches:
+                break
+            key = max(matches, key=lambda key: len(str(key)))
+            path = path[len(str(key)):]
+        else:
+            break
+        position = (node.lc.data or {}).get(key)
+        line = position[0] + 1 if position else line
+        node = node[key]
+    return line
 
 
 def _dump_yaml(document, stream, indentation):
@@ -150,6 +220,62 @@ def _prepend_lines(parent, key, lines):
 
 def _comment_tokens(lines):
     return [CommentToken(line.strip() + '\n', CommentMark(_indent(line))) for line in lines]
+
+
+def _read_top(parent, key):
+    '''(end-of-line comment, lines above the first item) of a list or an empty value.'''
+    item = parent.ca.items.get(key) or [None, None, None, None]
+    eol, lines = '', []
+    if isinstance(item[2], CommentToken):
+        eol, _, below = item[2].value.partition('\n')
+        lines = below.splitlines()
+    tokens = list(item[3] or ())
+    position = (parent.lc.data or {}).get(key)
+    if tokens and position and getattr(tokens[0].start_mark, 'line', None) == position[0]:
+        eol, _, below = tokens.pop(0).value.partition('\n')  # behind an anchor or tag
+        lines += below.splitlines()
+    return eol, lines + _token_lines(tokens)
+
+
+def _write_top(parent, key, eol, lines):
+    '''Like ruamel, keep the comments on the key and on the list.'''
+    old = parent.ca.items.get(key) or [None, None, None, None]
+    column = old[2].start_mark.column if isinstance(old[2], CommentToken) else 0
+    if eol.strip():
+        text = ''.join(line + '\n' for line in [eol, *lines])
+        comments = [CommentToken(text, CommentMark(column)), None]
+    else:
+        comments = [None, _comment_tokens(lines) or None]
+    parent.ca.items[key] = [*old[:2], *comments]
+    if isinstance(parent[key], CommentedSeq):
+        parent[key].ca.comment = comments if any(comments) else None
+
+
+def _shift(lines, by):
+    return [' ' * max(_indent(line) + by, 0) + line.strip() if line.strip() else '' for line in lines]
+
+
+def _shift_column(token, eol, by):
+    '''Keep the distance between a value and the comment behind it.'''
+    if eol.strip() and isinstance(token, CommentToken):
+        token.start_mark = CommentMark(max(token.start_mark.column + by, 0))
+
+
+def _shift_comments(node, by):
+    '''Indent the comments inside a value that moves to another depth.'''
+    if not by or not isinstance(node, (CommentedMap, CommentedSeq)):
+        return
+
+    slot = 2 if isinstance(node, CommentedMap) else 0
+    for key, item in node.ca.items.items():
+        if item[1]:
+            item[1] = _comment_tokens(_shift(_token_lines(item[1]), by))
+        eol, below = _read_tail((node, key, slot))
+        if below:
+            _write_tail((node, key, slot), eol, _shift(below, by))
+        _shift_column(item[slot], eol, by)
+    for value in node.values() if isinstance(node, CommentedMap) else node:
+        _shift_comments(value, by)
 
 
 def _split_attached(lines):
@@ -318,6 +444,8 @@ def _to_yaml(value, previous=None):
         return _enum_to_yaml(value, previous)
     if isinstance(value, PurePath):
         return value.as_posix()
+    if is_section(value):
+        return _new_section(value)
     if isinstance(value, Mapping):
         # plain dicts cannot hold comments
         items = {key: _to_yaml(item) for key, item in value.items()}
@@ -334,6 +462,26 @@ def _to_yaml(value, previous=None):
         for key in changed:
             value[key] = items[key]
     return value
+
+
+def _new_section(section):
+    '''A mapping for a section object that is not in the file yet.'''
+    result = CommentedMap()
+    env = origin(section).env
+    for field in schema_fields(type(section)):
+        value = getattr(section, field.name)
+        if value is None or not field.path:
+            continue
+        if field.name in env and is_same(value, env[field.name]):
+            continue
+        if is_same(value, field.fallback()):
+            continue  # defaults stay in the code
+        node = result
+        *parents, last = field.path.split('.')
+        for part in parents:
+            node = node.setdefault(part, CommentedMap())
+        node[last] = _to_yaml(value)
+    return result
 
 
 def _enum_to_yaml(member, previous):
@@ -374,18 +522,6 @@ def _indentation(*documents):
     for document in documents:
         visit(document)
     return (mapping or 2, *(sequence or (2, 0)))
-
-
-def deep_get(data: dict, path: str, default=None):
-    '''Resolve dotted YAML paths like 'server.port'.'''
-    cur = data
-    for part in path.split('.'):
-        if not isinstance(cur, Mapping):
-            return default
-        if part not in cur:
-            return default
-        cur = cur[part]
-    return cur
 
 
 class _DefaultsMerger:
@@ -437,7 +573,7 @@ class _DefaultsMerger:
         in_flow = in_flow or bool(node.fa.flow_style())
         # read first, because comments move with the keys
         gaps = self._gaps(defaults)
-        previous = _MISSING
+        previous = MISSING
         for key, default in defaults.items():
             path = (*parents, str(key))
             if key not in node:
@@ -470,10 +606,10 @@ class _DefaultsMerger:
 
     def _position(self, node, defaults, previous):
         keys = list(node)
-        if previous is not _MISSING:
+        if previous is not MISSING:
             return keys.index(previous) + 1
-        neighbour = next((key for key in defaults if key in node), _MISSING)
-        if neighbour is _MISSING:
+        neighbour = next((key for key in defaults if key in node), MISSING)
+        if neighbour is MISSING:
             return len(keys)
         position = keys.index(neighbour)
         if position == 0 and node is self.document and (node.ca.comment or [None, None])[1]:
@@ -508,9 +644,7 @@ class _DefaultsMerger:
         own = own or [''] * gap
         while own and not position and not own[0].strip():
             own = own[1:]
-        above += [
-            ' ' * max(_indent(line) + column - default_column, 0) + line.strip() for line in own
-        ]
+        above += _shift(own, column - default_column)
 
         node.insert(position, key, defaults[key])
         node.ca.items[key] = [item[0], None, *item[2:]]
@@ -542,8 +676,30 @@ class _DefaultsMerger:
         if below or tail:
             _write_tail(leaf, eol, _split_deeper(below, default_column)[0] + tail)
 
+    def fill(self, node, key, section, depth, following):
+        '''Give an empty section content that does not come from the defaults.'''
+        self._fill(node, CommentedMap(), key, section, depth, following, bool(node.fa.flow_style()))
+
+    def append(self, node, key, value, item=None, following=False):
+        '''Add a key at the end of a section, above the comments that end it.'''
+        if node.fa.flow_style() and node:
+            node[key] = _without_comments(value)
+            return
+        if not node:
+            node.fa.set_block_style()
+        addition = CommentedMap({key: value})
+        if item:
+            addition.ca.items[key] = [item[0], None, *item[2:]]
+        keys = list(node)
+        previous = keys[-1] if keys else MISSING
+        self._insert(node, addition, key, previous, 0, 0, following, False)
+        if item and item[1]:
+            _prepend_lines(node, key, _token_lines(item[1]))
+
     def _take_deeper(self, following, column):
         '''Remove and return comments of an empty section, which ruamel keeps on the next key.'''
+        if following is False:
+            return []  # not known
         if following:
             node, key = following
             item = node.ca.items.get(key)
@@ -568,185 +724,6 @@ def _without_comments(value):
     if isinstance(value, list):
         return CommentedSeq(_without_comments(item) for item in value)
     return value
-
-
-def _type_name(annotation):
-    if isinstance(annotation, type) and not get_args(annotation):
-        return annotation.__name__
-    return str(annotation).replace('typing.', '')
-
-
-def _validation_error(path, expected, value):
-    if not isinstance(expected, str):
-        expected = _type_name(expected)
-    if isinstance(value, ScalarString):
-        value = str(value)
-    return ConfigValidationError(path, expected, value)
-
-
-def _one_of(options):
-    return 'one of ' + ', '.join(repr(option) for option in options)
-
-
-def _convert_enum(value, annotation, path):
-    if isinstance(value, annotation):
-        return value
-    for member in annotation:
-        if member.value == value and _is_exact_type(value, type(member.value)):
-            return member
-    if isinstance(value, str):
-        for name, member in annotation.__members__.items():
-            if name.lower() == value.lower():
-                return member
-    options = [
-        member.value if isinstance(member.value, str) else member.name for member in annotation
-    ]
-    raise _validation_error(path, _one_of(options), value)
-
-
-def _is_exact_type(value, annotation):
-    # ruamel wraps scalars to remember their style; a quoted '1' is still a str
-    if isinstance(value, (bool, ScalarBoolean)):
-        return annotation is bool
-    for plain in (str, int, float):
-        if isinstance(value, plain):
-            return annotation is plain
-    return type(value) is annotation
-
-
-def _allows_none(annotation):
-    return annotation is type(None) or (
-        get_origin(annotation) in _UNION_ORIGINS and type(None) in get_args(annotation)
-    )
-
-
-def _accepts_none(annotation):
-    return annotation is Any or annotation is object or _allows_none(annotation)
-
-
-def convert_value(value, annotation, path='<value>'):
-    '''Convert and validate a YAML value against its dataclass annotation.'''
-    origin = get_origin(annotation)
-    args = get_args(annotation)
-
-    if annotation is Any or annotation is object:
-        return value
-
-    if origin in _UNION_ORIGINS:
-        if value is None and type(None) in args:
-            return None
-        for option in args:
-            if _is_exact_type(value, option):
-                return value
-        for option in args:
-            if option is type(None):
-                continue
-            try:
-                return convert_value(value, option, path)
-            except ConfigValidationError:
-                continue
-        raise _validation_error(path, annotation, value)
-
-    if origin is Literal:
-        for option in args:
-            if value == option and _is_exact_type(value, type(option)):
-                return option
-        raise _validation_error(path, _one_of(args), value)
-
-    if value is None:
-        if annotation is type(None):
-            return None
-        raise _validation_error(path, annotation, value)
-
-    if isinstance(annotation, type) and issubclass(annotation, Enum):
-        return _convert_enum(value, annotation, path)
-
-    if annotation in (Path, PurePath) and isinstance(value, str):
-        return annotation(value)
-
-    if origin is list or annotation is list:
-        if not isinstance(value, list):
-            raise _validation_error(path, annotation, value)
-        if not args:
-            return value
-        converted = [convert_value(item, args[0], f'{path}[{index}]') for index, item in enumerate(value)]
-        if all(new is old for new, old in zip(converted, value)):
-            return value
-        result = deepcopy(value)
-        for index, item in enumerate(converted):
-            result[index] = item
-        return result
-
-    if origin is dict or annotation is dict:
-        if not isinstance(value, Mapping):
-            raise _validation_error(path, annotation, value)
-        if len(args) < 2:
-            return value
-        converted = {
-            convert_value(key, args[0], f'{path}.<key>'):
-            convert_value(item, args[1], f'{path}.{key}')
-            for key, item in value.items()
-        }
-        if list(converted) != list(value):
-            return converted
-        if all(converted[key] is value[key] for key in value):
-            return value
-        # keep the original mapping's comments and style
-        result = deepcopy(value)
-        for key, item in converted.items():
-            result[key] = item
-        return result
-
-    if annotation is bool:
-        if isinstance(value, (bool, ScalarBoolean)):
-            return bool(value)
-        if isinstance(value, str):
-            normalized = value.strip().lower()
-            if normalized in ('true', 'yes', 'on', '1'):
-                return True
-            if normalized in ('false', 'no', 'off', '0'):
-                return False
-        raise _validation_error(path, annotation, value)
-
-    if annotation is int:
-        if isinstance(value, (bool, ScalarBoolean)):
-            raise _validation_error(path, annotation, value)
-        if isinstance(value, int):
-            return value
-        if isinstance(value, str):
-            try:
-                return int(value)
-            except ValueError:
-                pass
-        raise _validation_error(path, annotation, value)
-
-    if annotation is float:
-        if isinstance(value, (bool, ScalarBoolean)):
-            raise _validation_error(path, annotation, value)
-        if isinstance(value, (int, float)):
-            return float(value)
-        if isinstance(value, str):
-            try:
-                return float(value)
-            except ValueError:
-                pass
-        raise _validation_error(path, annotation, value)
-
-    if annotation is str:
-        if isinstance(value, str):
-            return value
-        raise _validation_error(path, annotation, value)
-
-    if isinstance(annotation, type) and isinstance(value, annotation):
-        return value
-    raise _validation_error(path, annotation, value)
-
-
-def _fallback(fallbacks, name, annotation, path):
-    '''The converted fallback of a field, or _MISSING.'''
-    if not fallbacks or not hasattr(fallbacks, name):
-        return _MISSING
-    return convert_value(deepcopy(getattr(fallbacks, name)), annotation, path)
 
 
 # raw namespace
@@ -790,25 +767,25 @@ class RawNamespace:
         return cur
 
 
+# Windows cannot replace a file while a watcher in another thread reads it
+FILE_LOCK = RLock()
+
+
 class ConfigEditor:
-    def __init__(self, config, schema, document, runtime_path, annotations, indentation=(2, 2, 0), content=b''):
+    def __init__(
+        self, config, schema, document, runtime_path, fields, indentation=(2, 2, 0), content=b'',
+        env=None,
+    ):
         self.config = config
         self.schema = schema
         self.document = document
         self.runtime_path = runtime_path
         self.indentation = indentation
         self.content = content  # the file as it was last read or written
-        self.field_paths = {
-            field.name: field.default
-            for field in fields(schema)
-            if field.init and not field.name.startswith('__') and isinstance(field.default, str)
-        }
+        self.env = env or {}  # values of fields that the environment decides
+        self.fields = {field.name: field for field in fields if field.path}
+        self.field_paths = {name: field.path for name, field in self.fields.items()}
         self.path_fields = {path: name for name, path in self.field_paths.items()}
-        self.field_types = {
-            field.name: annotations.get(field.name, field.type)
-            for field in fields(schema)
-            if field.init and not field.name.startswith('__') and isinstance(field.default, str)
-        }
         self.removed_fields = set()
 
     def _separate(self, path=None):
@@ -865,22 +842,25 @@ class ConfigEditor:
         parent, key = self._parent(path)
         field_name = self.path_fields.get(path)
         if field_name:
-            value = convert_value(value, self.field_types[field_name], path)
+            value = self.fields[field_name].convert(value)
 
         existed = key in parent
         previous = parent.get(key)
+        comments = parent.ca.items.get(key)
         value = _to_yaml(value, previous)
         if not parent and parent is not self.document:
             parent.fa.set_block_style()
         if position is not None:
             parent.insert(position, key, value)
         else:
-            parent[key] = self._styled(previous, value)
+            self._replace(parent, key, self._styled(previous, value))
         try:
             self._sync_fields(path)
         except ConfigValidationError:
             if existed:
                 parent[key] = previous
+                if comments:
+                    parent.ca.items[key] = comments
             else:
                 del parent[key]
             raise
@@ -896,38 +876,43 @@ class ConfigEditor:
         values = {}
         is_shared = bool(_shared_nodes(self.document))
         for name, field_path in self.field_paths.items():
+            if name in self.env:
+                if field_path != path:
+                    continue
+                del self.env[name]  # set by the program
             if not (
                 f'{field_path}.'.startswith(f'{path}.') or f'{path}.'.startswith(f'{field_path}.')
             ):
                 continue
-            value = deep_get(self.document, field_path, _MISSING)
-            if value is _MISSING:
+            value = deep_get(self.document, field_path, MISSING)
+            if value is MISSING:
                 # as if the file was loaded without the key
                 value = self._fallback(name)
-                values[name] = None if value is _MISSING else value
+                values[name] = None if value is MISSING else value
             else:
                 if is_shared:
                     value = _independent(value)
-                values[name] = convert_value(value, self.field_types[name], field_path)
+                values[name] = self.fields[name].convert(value)
                 self.removed_fields.discard(name)
         for name, value in values.items():
+            current = getattr(self.config, name, None)
+            if holds_sections(value) and is_same(current, value):
+                continue  # the program may still hold these objects
             object.__setattr__(self.config, name, value)
 
     def _fallback(self, name):
-        return _fallback(
-            self.config.fallbacks, name, self.field_types[name], self.field_paths[name]
-        )
+        return self.fields[name].fallback()
 
     def _stays_removed(self, name, path, value):
         '''Whether a key was removed and its field was not set to something else since.'''
         return name in self.removed_fields and not self._exists(path) and value == self._fallback(name)
 
-    def _is_unchanged(self, path, value, annotation):
+    def _is_unchanged(self, field, value):
         try:
-            current = convert_value(self._get(path), annotation, path)
+            current = field.convert(self._get(field.path))
         except (KeyError, ConfigValidationError):
             return False
-        return type(current) is type(value) and current == value
+        return is_same(current, value)
 
     def _next_key(self, parent, key):
         '''The key written after this one and everything nested in it, if any.'''
@@ -1002,17 +987,31 @@ class ConfigEditor:
 
     def add_key(self, path, value, comment=None, blank_lines_before=0, blank_lines_after=0):
         self._validate_blank_lines(blank_lines_before, blank_lines_after)
-        self._separate(None if blank_lines_after else path)
-        parent, key = self._parent(path)
-        if key in parent:
+        parts = self._parts(path)
+        if self._exists(path):
             raise KeyError(f'Config key already exists: {path}')
-        value = self._store(path, value)
+        depth = next(
+            (depth for depth in range(1, len(parts))
+             if deep_get(self.document, '.'.join(parts[:depth])) is None),
+            len(parts),
+        )
+        # sections that do not exist yet are added together with the key
+        top = '.'.join(parts[:depth])
+        self._separate(None if blank_lines_after else top)
+        parent, key = self._parent(top)
+        field_name = self.path_fields.get(path)
+        if field_name:
+            value = self.fields[field_name].convert(value)
+        section = value
+        for part in reversed(parts[depth:]):
+            section = {part: section}
+        self._store(top, section)
         if comment is not None:
             self._comment(parent, key, comment, blank_lines_before, blank_lines_after)
         else:
             self._blank_lines_before(parent, key, blank_lines_before)
         self._blank_lines_after(parent, key, blank_lines_after)
-        return value
+        return getattr(self.config, field_name) if field_name else self._get(path)
 
     def insert_key(
         self, path, value, before=None, after=None, comment=None,
@@ -1045,6 +1044,16 @@ class ConfigEditor:
         self._separate()
         parent, key = self._parent(path)
         value = parent[key]
+        self._remove(parent, key)
+        self.removed_fields.update(
+            name for name, field_path in self.field_paths.items()
+            if f'{field_path}.'.startswith(f'{path}.')
+        )
+        self._sync_fields(path)
+        return value
+
+    def _remove(self, parent, key):
+        '''Remove a key with its own comments, and keep those about something else.'''
         following = self._next_key(parent, key)
         parent_path = self._path_for_parent(parent)
         keys = list(parent)
@@ -1054,7 +1063,8 @@ class ConfigEditor:
         column = self._column(parent, key)
         _, below = _split_deeper(_read_tail(_last_leaf(parent, key))[1], column)
         above = _token_lines((parent.ca.items.get(key) or [None, None])[1])
-        lines = _split_attached(above)[0] + below
+        of_previous, above = _split_deeper(above, column)  # inside an empty section
+        lines = of_previous + _split_attached(above)[0] + below
         parent.ca.items.pop(key, None)
 
         del parent[key]
@@ -1071,6 +1081,9 @@ class ConfigEditor:
                 for part in parent_path[:-1]:
                     holder = holder[part]
                 self._append_after(holder, parent_path[-1], lines)
+            else:
+                self.document.ca.end = _comment_tokens(lines) + (self.document.ca.end or [])
+                self.document.ca.comment = self.document.ca.comment or [None, []]  # or ruamel skips the end
 
         # an indented comment would become text of a block scalar above it
         end = self.document.ca.end
@@ -1089,12 +1102,310 @@ class ConfigEditor:
                 CommentToken(line.strip() + '\n', CommentMark(0))
                 for token in end for line in token.value.splitlines()
             ]
-        self.removed_fields.update(
-            name for name, field_path in self.field_paths.items()
-            if f'{field_path}.'.startswith(f'{path}.')
+    def move_key(self, path, new_path):
+        '''Move or rename a key together with its value and comments.'''
+        if not self._exists(path):
+            raise KeyError(path)
+        if path == new_path:
+            return
+        if self._exists(new_path):
+            raise KeyError(f'Config key already exists: {new_path}')
+        if f'{new_path}.'.startswith(f'{path}.'):
+            raise ValueError('A key cannot be moved into itself')
+        parts = self._parts(new_path)
+        for index in range(1, len(parts)):
+            section = deep_get(self.document, '.'.join(parts[:index]))
+            if section is not None and not isinstance(section, Mapping):
+                raise KeyError(new_path)
+        field_name = self.path_fields.get(new_path)
+        if field_name:
+            self.fields[field_name].convert(self._get(path))
+
+        self._separate()
+        parent, key = self._parent(path)
+        value = parent[key]
+        if path.rpartition('.')[0] == new_path.rpartition('.')[0]:
+            self._rename(parent, key, parts[-1])
+        else:
+            column = self._column(parent, key)
+            item = parent.ca.items.get(key) or [None, None, None, None]
+            above = _split_attached(_split_deeper(_token_lines(item[1]), column)[1])[1]
+            header = self.document.ca.comment
+            if parent is self.document and header and header[1] and next(iter(parent)) == key:
+                # a comment below the file header belongs to the first key
+                unrelated, attached = _split_attached(_token_lines(header[1]))
+                if any(line.strip() for line in unrelated):
+                    header[1] = _comment_tokens(unrelated)
+                    above = attached + above
+            leaf = _last_leaf(parent, key)
+            comment = (parent.ca.items.get(key) or [None, None, None])[2]
+            is_text = isinstance(value, (LiteralScalarString, FoldedScalarString))
+            eol, inside = _read_tail((parent, key, 2)) if is_text else _read_top(parent, key)
+            if leaf[0] is parent:
+                inside = _split_deeper(inside, column)[0]  # the rest is about something else
+            self._remove(parent, key)
+
+            # sections that do not exist yet are added together with the key
+            depth = 1
+            while depth < len(parts) and isinstance(deep_get(self.document, '.'.join(parts[:depth])), Mapping):
+                depth += 1
+            target = deep_get(self.document, '.'.join(parts[:depth - 1])) if depth > 1 else self.document
+            moved = CommentedMap({parts[-1]: value})
+            by = self.indentation[0] * (len(parts) - 1) - column
+            if leaf[0] is not parent:
+                own_eol, below = _read_tail(leaf)
+                _write_tail(leaf, own_eol, _split_deeper(below, column)[0])
+            if eol.strip() or inside:
+                if isinstance(value, CommentedSeq) and value and not value.fa.flow_style():
+                    _write_top(moved, parts[-1], eol, _shift(inside, by))
+                else:
+                    _write_tail((moved, parts[-1], 2), eol, _shift(inside, by))
+                new = moved.ca.items[parts[-1]][2]
+                if isinstance(comment, CommentToken) and isinstance(new, CommentToken):
+                    new.start_mark = CommentMark(comment.start_mark.column)
+                    # the key can have another length
+                    _shift_column(new, eol, by + len(str(parts[-1])) - len(str(key)))
+            _shift_comments(value, by)
+            if above:
+                _prepend_lines(moved, parts[-1], _shift(above, by))
+            for part in reversed(parts[depth - 1:-1]):
+                moved = CommentedMap({part: moved})
+            name = parts[depth - 1]
+            following = self._following(target)
+            merger = _DefaultsMerger(self.document, CommentedMap(), self.indentation)
+            if name in target:
+                # `section:` without content
+                merger.fill(target, name, moved[name], depth - 1, following)
+            else:
+                merger.append(target, name, moved[name], moved.ca.items.get(name), following)
+        for changed in (path, new_path):
+            self._sync_fields(changed)
+
+    def _following(self, node):
+        '''What comes after a section: (container, key), or None at the end of the file.'''
+        if node is self.document:
+            return None
+        path = self._path_for_parent(node)
+        return self._next_key(self._parent('.'.join(map(str, path)))[0], path[-1])
+
+    def _rename(self, parent, key, new_key):
+        position = list(parent).index(key)
+        value = parent[key]
+        item = parent.ca.items.pop(key, None)
+        place = (parent.lc.data or {}).pop(key, None)
+        del parent[key]
+        parent.insert(position, new_key, value)
+        if item:
+            parent.ca.items[new_key] = item
+        if place:
+            parent.lc.data[new_key] = place
+
+    # section objects
+    def _write(self, parent, key, value):
+        '''Write a value, and change only what is different inside section objects.'''
+        previous = parent[key] if key in parent else None
+        if holds_sections(value):
+            if is_section(value) and isinstance(previous, CommentedMap):
+                self._write_section(previous, value)
+                return
+            if isinstance(value, Mapping) and isinstance(previous, CommentedMap):
+                if self._write_sections(previous, value):
+                    return
+            if isinstance(value, list) and isinstance(previous, CommentedSeq):
+                if previous and not previous.fa.flow_style() and all(map(is_section, value)):
+                    self._write_list(parent, key, previous, value)
+                    return
+        if isinstance(value, list) and not value and self._is_block_of_sections(previous):
+            self._write_list(parent, key, previous, [])
+            return
+        new = self._styled(previous, _to_yaml(value, previous))
+        self._replace(parent, key, new)
+        self._adopt(value, parent[key])
+
+    def _replace(self, parent, key, new):
+        '''Set a key, and keep the comments around its old value.'''
+        previous = parent[key] if key in parent else None
+        if new is previous or not isinstance(previous, CommentedSeq) or not isinstance(parent, CommentedMap):
+            end = self._end_of(parent, key) if new is not previous else []
+            parent[key] = new
+        else:
+            end = self._end_of(parent, key)
+            eol, top = _read_top(parent, key)
+            if isinstance(new, list) and new and not isinstance(new, CommentedSeq):
+                new = CommentedSeq(new)
+            parent[key] = new
+            is_block = isinstance(new, CommentedSeq) and new and not new.fa.flow_style()
+            if not previous.fa.flow_style() and previous:
+                _write_top(parent, key, eol, top if is_block else [])
+        if end and not _read_tail(_last_leaf(parent, key))[1]:
+            self._append_after(parent, key, end)
+
+    def _is_block_of_sections(self, node):
+        return bool(
+            isinstance(node, CommentedSeq) and not node.fa.flow_style()
+            and all(isinstance(item, CommentedMap) for item in node)
         )
-        self._sync_fields(path)
-        return value
+
+    def _end_of(self, parent, key):
+        '''The lines behind a list or section that do not belong to it.'''
+        if not isinstance(parent, CommentedMap) or not isinstance(parent.get(key), (CommentedMap, CommentedSeq)):
+            return []
+        leaf = _last_leaf(parent, key)
+        if leaf[0] is parent:
+            return []  # nothing inside that could hold them
+        return _split_deeper(_read_tail(leaf)[1], self._column(parent, key))[1]
+
+    def _adopt(self, value, node):
+        '''Remember where new section objects are in the file.'''
+        if is_section(value) and isinstance(node, CommentedMap):
+            set_origin(value, node, origin(value).env)
+        elif isinstance(value, list) and isinstance(node, list) and holds_sections(value):
+            for item, child in zip(value, node):
+                self._adopt(item, child)
+        elif isinstance(value, Mapping) and isinstance(node, Mapping) and holds_sections(value):
+            for name in value:
+                self._adopt(value[name], node.get(name))
+
+    def _append(self, node, key, value):
+        _DefaultsMerger(self.document, CommentedMap(), self.indentation).append(node, key, value)
+
+    def _write_section(self, node, section):
+        env = origin(section).env
+        for field in schema_fields(type(section)):
+            value = getattr(section, field.name)
+            if not field.path or (field.name in env and is_same(value, env[field.name])):
+                continue
+            current = deep_get(node, field.path, MISSING)
+            if current is MISSING:
+                if value is None or is_same(value, field.fallback()):
+                    continue
+            else:
+                try:
+                    if is_same(field.convert(current), value):
+                        continue
+                except ConfigValidationError:
+                    pass
+            target = node
+            *parents, last = field.path.split('.')
+            for part in parents:
+                if not isinstance(target.get(part), Mapping):
+                    self._replace_or_append(target, part, CommentedMap())
+                target = target[part]
+            if last in target:
+                self._write(target, last, value)
+            else:
+                self._append(target, last, _to_yaml(value))
+                self._adopt(value, target[last])
+        set_origin(section, node, env)
+
+    def _replace_or_append(self, node, key, value):
+        if key in node:
+            node[key] = value
+        else:
+            self._append(node, key, value)
+
+    def _write_sections(self, node, sections):
+        '''Write a mapping of names to section objects.'''
+        if not all(type(name) in (str, int) for name in sections):
+            return False
+        for name in [name for name in node if name not in sections]:
+            self._remove(node, name)
+        for name, section in sections.items():
+            if name in node:
+                self._write(node, name, section)
+            else:
+                self._append(node, name, _to_yaml(section))
+                self._adopt(section, node[name])
+        return True
+
+    def _write_list(self, parent, key, previous, sections):
+        '''Write a list of section objects; each one keeps its comments when others change.'''
+        nodes = list(previous)
+        column = self.indentation[1]
+        columns = previous.lc.data or {}
+        # the comments above every item are stored behind the item before it
+        header = (parent, key, 2) if isinstance(parent, CommentedMap) else ()
+        eol, first = _read_top(parent, key) if header else ('', [])
+        above = [first]
+        for index, node in enumerate(nodes):
+            leaf = _last_leaf(previous, index)
+            own, below = _read_tail(leaf)
+            column = columns[index][1] if index in columns else column
+            inside, rest = _split_deeper(below, column - 1)
+            if rest:
+                _write_tail(leaf, own, inside)
+            above.append(rest)
+        end = above.pop()
+
+        sources = self._match_items(nodes, sections)
+        result, comments = [], []
+        for section, source in zip(sections, sources):
+            if source is not None:
+                node = nodes[source]
+                comments.append(above[source])
+            else:
+                old = origin(section).node
+                node = _independent(old) if isinstance(old, CommentedMap) else None
+                comments.append([])
+            if node is None:
+                node = _to_yaml(section)
+                self._adopt(section, node)
+            else:
+                self._write_section(node, section)
+                if source is None:
+                    leaf = _last_leaf(CommentedMap({key: node}), key)
+                    own, below = _read_tail(leaf)
+                    if below:
+                        _write_tail(leaf, own, _split_deeper(below, column - 1)[0])
+            result.append(node)
+
+        items = CommentedSeq(result)
+        for attribute in (Format.attrib, Tag.attrib):
+            if hasattr(previous, attribute):
+                setattr(items, attribute, getattr(previous, attribute))
+        for position, source in enumerate(sources):
+            if source is not None and source in previous.ca.items:
+                items.ca.items[position] = previous.ca.items[source]
+        if not sections:
+            parent[key] = CommentedSeq()
+            if header:
+                parent.ca.items.pop(key, None)
+                if eol.strip() or end:
+                    _write_tail(header, eol, end)
+            return
+        parent[key] = items
+        if header:
+            top = comments[0]
+            if sources[0] != 0:
+                top = [line for line in top if line.strip()]
+            _write_top(parent, key, eol, top)
+        for position, lines in enumerate([*comments[1:], end]):
+            if lines:
+                self._append_after(items, position, lines)
+
+    def _match_items(self, nodes, sections):
+        '''For every section object, the index of its mapping in the file or None.'''
+        by_id = {id(node): index for index, node in enumerate(nodes)}
+        free = set(range(len(nodes)))
+        sources = []
+        for section in sections:
+            index = by_id.get(id(origin(section).node))
+            sources.append(index if index in free else None)
+            free.discard(index)
+        for position, section in enumerate(sections):
+            if sources[position] is None:
+                for index in sorted(free):
+                    if self._is_section_at(nodes[index], section):
+                        sources[position] = index
+                        free.discard(index)
+                        break
+        return sources
+
+    def _is_section_at(self, node, section):
+        try:
+            return is_same(convert_value(node, type(section)), section)
+        except ConfigValidationError:
+            return False
 
     def _depth_indent(self, parent):
         return self.indentation[0] * len(self._path_for_parent(parent))
@@ -1212,6 +1523,10 @@ class ConfigEditor:
             comment[0] = item[2]
 
     def save(self, overwrite=False):
+        with FILE_LOCK:
+            return self._save(overwrite)
+
+    def _save(self, overwrite):
         '''
         Check and write the file.
 
@@ -1219,26 +1534,32 @@ class ConfigEditor:
         read, unless overwrite is set.
         '''
         updates = []
-        for field_name, path in self.field_paths.items():
-            if path and hasattr(self.config, field_name):
-                value = getattr(self.config, field_name)
-                annotation = self.field_types[field_name]
-                if value is None and not _allows_none(annotation):
-                    raise ConfigValidationError(
-                        path, _type_name(annotation), value, 'missing required value'
-                    )
-                if self._is_unchanged(path, value, annotation):
-                    continue  # leave untouched values exactly as written
-                if self._stays_removed(field_name, path, value):
-                    continue
-                if self._exists(path) or value is not None:
-                    updates.append((field_name, path, convert_value(value, annotation, path)))
-        for field_name, path, value in updates:
-            self._separate(path)
+        for name, path in self.field_paths.items():
+            if not hasattr(self.config, name):
+                continue
+            field = self.fields[name]
+            value = getattr(self.config, name)
+            if name in self.env and is_same(value, self.env[name]):
+                continue  # values of the environment do not belong in the file
+            if value is None and not allows_none(field.annotation):
+                raise ConfigValidationError(
+                    path, type_name(field.annotation), value, 'missing required value'
+                )
+            if self._is_unchanged(field, value):
+                continue  # leave untouched values exactly as written
+            if self._stays_removed(name, path, value):
+                continue
+            has_default = field.key is not None and field.key.default is not MISSING
+            if has_default and not self._exists(path) and is_same(value, field.fallback()):
+                continue  # a default in the code can change with the next version
+            if self._exists(path) or value is not None:
+                updates.append((path, field.convert(value)))
+        for path, value in updates:
+            # objects are changed in place, also inside of lists
+            self._separate(None if holds_sections(value) else path)
             parent, key = self._parent(path, create=True)
-            previous = parent.get(key)
-            parent[key] = self._styled(previous, _to_yaml(value, previous))
-        for _, path, _ in updates:
+            self._write(parent, key, value)
+        for path, _ in updates:
             self._sync_fields(path)  # other fields may contain the same key
         stream = StringIO()
         _dump_yaml(self.document, stream, self.indentation)
@@ -1283,15 +1604,18 @@ class ConfigEditor:
 
     def reload(self):
         # load first, so an invalid file leaves the current values in place
-        fresh = loadConfig(self.schema, self.runtime_path)
-        fresh._config_editor.config = self.config
-        vars(self.config).update(vars(fresh))
+        with FILE_LOCK:
+            fresh = loadConfig(self.schema, self.runtime_path)
+            fresh._config_editor.config = self.config
+            vars(self.config).update(vars(fresh))
 
     def with_yaml_paths(self, values):
         '''Add every field under its YAML path, next to its field name.'''
         tree = dict(values)
         created = {id(tree)}
         for name, path in sorted(self.field_paths.items(), key=lambda item: len(item[1])):
+            if name not in values:
+                continue  # secret
             *parents, last = path.split('.')
             node = tree
             for part in parents:
@@ -1302,67 +1626,201 @@ class ConfigEditor:
                 if id(node) not in created:
                     break  # a value of another field, which already contains this one
             else:
-                node.setdefault(last, values.get(name))
+                node.setdefault(last, values[name])
         return tree
 
 
+# versions
+class ConfigFile(DataMap):
+    '''
+    The user's file as a migration sees it: the editing methods, without fields.
+
+    The changes are written once every migration has run and the config is valid.
+    '''
+    def __init__(self, document, path, indentation):
+        self._config_editor = ConfigEditor(self, None, document, path, (), indentation)
+
+    def get(self, path, default=None):
+        '''The value of a key, also if no field is declared for it.'''
+        return deep_get(self._config_editor.document, path, default)
+
+    def save(self, *, overwrite=False):
+        raise TypeError('The file is saved after all migrations')
+
+    def reload(self):
+        raise TypeError('The file cannot be reloaded during a migration')
+
+
+def _file_version(schema, document, is_new):
+    '''(version of the file, version of the schema), or None if the schema has none.'''
+    target = getattr(schema, '__config_version__', None)
+    if target is None:
+        return None
+    if type(target) is not int or target < 1:
+        raise ValueError('__config_version__ must be a positive integer')
+    path = _version_path(schema)
+    version = deep_get(document, path, MISSING)
+    if version is MISSING:
+        return (target if is_new or not document else 1), target
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise ConfigValidationError(path, 'a version number', version)
+    if version > target:
+        raise ConfigValidationError(
+            path, f'at most {target}', version,
+            f'the file has version {version}, but this program only knows versions up to {target}',
+        )
+    return int(version), target
+
+
+def _version_path(schema):
+    return getattr(schema, '__version_key__', 'config-version')
+
+
+def _migrate(schema, document, version, target, path, indentation):
+    migrations = getattr(schema, '__migrations__', None) or {}
+    file = ConfigFile(document, path, indentation)
+    for step in range(version + 1, target + 1):
+        migration = migrations.get(step)
+        if isinstance(migration, Mapping):
+            for old, new in migration.items():
+                if file.hasKey(old) and not file.hasKey(new):
+                    file.moveKey(old, new)
+        elif migration is not None:
+            getattr(migration, '__func__', migration)(file)  # a function or a staticmethod
+
+
+def _set_version(schema, document, target, path, indentation):
+    key = _version_path(schema)
+    if deep_get(document, key, MISSING) == target:
+        return
+    file = ConfigFile(document, path, indentation)
+    if file.hasKey(key):
+        file.updateKey(key, target)
+    else:
+        file.addKey(key, target, comment='Version of this file, please do not change it')
+
+
 # main loader
-def loadConfig(schema, runtime_path: Optional[str] = None):
+class LoadResult(NamedTuple):
+    config: object
+    warnings: list     # (path, line, suggestion) of keys that nothing uses
+    version: object    # (version of the file, version of the schema) or None
+
+
+def loadConfig(schema: Type[T], runtime_path: Optional[str] = None) -> T:
     '''
     Loads a config dataclass using:
     - schema.__user_config_path__ for runtime file
     - schema.__default_config_path__ for packaged default
     - schema.__replace_defaults__ for sections of the packaged default that the
       runtime file replaces as a whole
-    - dataclass defaults as YAML key paths (mode='config')
+    - schema.__config_version__ and schema.__migrations__ to upgrade old files
+    - schema.__unknown_keys__ for what happens to keys that nothing uses
+    - dataclass defaults as YAML key paths, or key() (mode='config')
     - fallback values from a `fallbacks` class nested in the schema or defined
       in its module
     '''
-
-    # 1. Resolve runtime path
     if runtime_path is None:
         runtime_path = getattr(schema, '__user_config_path__', 'config/config.yaml')
-
+    runtime_path = os.fspath(runtime_path)
     abs_runtime = os.path.abspath(runtime_path)
     os.makedirs(os.path.dirname(abs_runtime), exist_ok=True)
 
-    # 2. Resolve default config path inside the package
-    default_rel = getattr(schema, '__default_config_path__', None)
-    abs_default = None
-
-    if default_rel:
-        module = importlib.import_module(schema.__module__)
-        schema_file = os.path.abspath(module.__file__)
-        package_dir = os.path.dirname(os.path.dirname(schema_file))
-        abs_default = os.path.join(package_dir, default_rel.lstrip('/'))
-
-    # 3. Ensure runtime config exists
-    if not os.path.exists(abs_runtime):
+    is_new = not os.path.exists(abs_runtime)
+    if is_new:
+        abs_default = _default_path(schema)
         if abs_default and os.path.exists(abs_default):
             shutil.copyfile(abs_default, abs_runtime)
         else:
             open(abs_runtime, 'a').close()  # create empty file
 
-    mode = getattr(schema, '__mode__', None)
-    try:
-        annotations = get_type_hints(schema)
-    except (NameError, TypeError):
-        annotations = {}
+    config, unknown, version = read_config(schema, runtime_path, is_new)
+    for path, line, suggestion in unknown:
+        warnings.warn(
+            f'{runtime_path}, line {line}: {path}: {_unknown_key(suggestion)}', ConfigWarning, stacklevel=2
+        )
+    if version and (version[0] < version[1] or is_new):
+        try:
+            if version[0] < version[1]:
+                _back_up(abs_runtime, version[0])
+            config.save()
+        except OSError as exc:
+            warnings.warn(f'{runtime_path} could not be upgraded: {exc}', ConfigWarning, stacklevel=2)
+    return config
 
-    # 4. Load the runtime file, then add what only the packaged defaults have.
+
+def _default_path(schema):
+    '''The default config path inside the package.'''
+    default_rel = getattr(schema, '__default_config_path__', None)
+    if not default_rel:
+        return None
+    module = importlib.import_module(schema.__module__)
+    package_dir = os.path.dirname(os.path.dirname(os.path.abspath(module.__file__)))
+    return os.path.join(package_dir, default_rel.lstrip('/'))
+
+
+def _back_up(path, version):
+    '''Keep a copy of a file before it is upgraded, with the same permissions.'''
+    backup = f'{os.path.realpath(path)}.v{version}.bak'
+    if not os.path.exists(backup):
+        shutil.copy2(path, backup)
+
+
+def _unknown_key(suggestion):
+    return f'unknown key, did you mean {suggestion!r}?' if suggestion else 'unknown key'
+
+
+_UNKNOWN_KEYS = ('suggest', 'warn', 'error', 'ignore')
+
+
+def read_config(schema, runtime_path, is_new=False, unknown_mode=None):
+    '''Read and check a config without writing anything.'''
+    if getattr(schema, '__mode__', None) != 'config':
+        raise TypeError(f'{schema.__name__} is not a config, declare it with @datamap.config')
+    unknown_mode = unknown_mode or getattr(schema, '__unknown_keys__', 'suggest')
+    if unknown_mode not in _UNKNOWN_KEYS:
+        raise ValueError(f'__unknown_keys__ must be one of {", ".join(map(repr, _UNKNOWN_KEYS))}')
+
+    # 1. Find the fallback class in the schema, or in the same module
+    fallbacks = getattr(schema, 'fallbacks', None)
+    if not isinstance(fallbacks, type):
+        fallbacks = getattr(importlib.import_module(schema.__module__), 'fallbacks', None)
+    schema_field_list = schema_fields(schema, fallbacks)
+
+    # 2. Load the files
+    abs_runtime = os.path.abspath(runtime_path)
+    abs_default = _default_path(schema)
     with open(abs_runtime, 'rb') as f:
         # read before parsing: a change in between is then noticed by save()
         content = f.read()
-    raw = load_yaml(abs_runtime)
+    raw = load_yaml(abs_runtime, runtime_path)
     defaults = load_yaml(abs_default) if abs_default and os.path.exists(abs_default) else CommentedMap()
     indentation = _indentation(raw, defaults)
+
+    # 3. Upgrade an old file
+    problems = []
+    version = None
+    try:
+        version = _file_version(schema, raw, is_new)
+        if version:
+            _migrate(schema, raw, *version, abs_runtime, indentation)
+    except ConfigValidationError as exc:
+        raise _located(exc.problems, abs_runtime, runtime_path)
+
+    # 4. Find misspelled keys, before the defaults fill the gaps
+    known = [_version_path(schema)] if version else []
+    unknown = [] if unknown_mode == 'ignore' else [
+        (path, suggestion) for path, suggestion in unknown_keys(schema_field_list, raw, defaults, known=known)
+        if suggestion or unknown_mode != 'suggest'
+    ]
+
+    # 5. Add what only the packaged defaults have
     replaced = getattr(schema, '__replace_defaults__', ())
     merger = _DefaultsMerger(
         raw, _independent(defaults), indentation,
         replaced=[replaced] if isinstance(replaced, str) else replaced,
         nullable=[
-            f.default for f in fields(schema)
-            if isinstance(f.default, str) and _accepts_none(annotations.get(f.name, f.type))
+            field.path for field in schema_field_list if field.path and accepts_none(field.annotation)
         ],
     )
     if not raw:
@@ -1372,57 +1830,39 @@ def loadConfig(schema, runtime_path: Optional[str] = None):
             raw = merger.document = _independent(raw)
             _attach_comments(raw, set())
         merger.merge()
-    is_shared = bool(_shared_nodes(raw))
-    values = {}
-
-    # 5. Load fallback class from the schema, or from the same module
-    fallbacks = getattr(schema, 'fallbacks', None)
-    if not isinstance(fallbacks, type):
-        module = importlib.import_module(schema.__module__)
-        fallbacks = getattr(module, 'fallbacks', None)
+    if version:
+        _set_version(schema, raw, version[1], abs_runtime, indentation)
 
     # 6. Map YAML → dataclass fields
-    for f in fields(schema):
-        if f.name.startswith('__') or not f.init:
-            continue
-
-        yaml_path = f.default
-        annotation = annotations.get(f.name, f.type)
-        yaml_value = _MISSING
-
-        # mode='config': default string = YAML path
-        if mode == 'config' and isinstance(yaml_path, str):
-            yaml_value = deep_get(raw, yaml_path, _MISSING)
-
-        if yaml_value is not _MISSING:
-            if is_shared:
-                yaml_value = _independent(yaml_value)
-            values[f.name] = convert_value(yaml_value, annotation, yaml_path)
-        else:
-            # fallback from fallback class
-            fallback = _fallback(fallbacks, f.name, annotation, yaml_path)
-            if fallback is not _MISSING:
-                values[f.name] = fallback
-            elif _allows_none(annotation):
-                values[f.name] = None
-            else:
-                raise ConfigValidationError(
-                    yaml_path,
-                    _type_name(annotation),
-                    None,
-                    'missing required value',
-                )
+    source = raw
+    if _shared_nodes(raw):
+        # an edit of one field must not reach another one
+        source = _independent(raw)
+    values, env, problems = read_fields(schema_field_list, source)
+    if problems or (unknown and unknown_mode == 'error'):
+        problems += [
+            ConfigValidationError(path, 'a known key', None, _unknown_key(suggestion))
+            for path, suggestion in unknown
+        ]
+        raise _located(problems, abs_runtime, runtime_path)
 
     # 7. Build config instance
     config = schema(**values)
-
-    # 8. Attach fallback namespace
     config.fallbacks = fallbacks
-
-    # 9. Attach raw YAML namespace
     config.raw = RawNamespace(raw, schema)
     config._config_editor = ConfigEditor(
-        config, schema, raw, abs_runtime, annotations, indentation, content
+        config, schema, raw, abs_runtime, schema_field_list, indentation, content, env
+    )
+    document = load_yaml(abs_runtime) if unknown else None
+    return LoadResult(
+        config, [(path, _line_of(document, path), suggestion) for path, suggestion in unknown], version
     )
 
-    return config
+
+def _located(problems, abs_runtime, runtime_path):
+    '''The error for some problems, with the lines they are in.'''
+    document = load_yaml(abs_runtime)  # the loaded one has changed since
+    for problem in problems:
+        problem.file = runtime_path
+        problem.line = None if '(environment variable' in str(problem.path) else _line_of(document, problem.path)
+    return ConfigValidationError.combine(problems, runtime_path)

@@ -1,6 +1,21 @@
 from dataclasses import dataclass, fields, is_dataclass
+from functools import partial
 from types import FunctionType
-from typing import ClassVar, Optional
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Dict, Optional, Type, TypeVar, overload
+
+from .schema import Key, safe_repr, to_plain
+
+if TYPE_CHECKING:
+    from typing_extensions import dataclass_transform
+
+    from .watcher import ConfigWatcher
+else:
+    def dataclass_transform():
+        return lambda cls: cls
+
+
+T = TypeVar('T')
+
 
 # syntax identifiers
 class syntax:
@@ -15,6 +30,7 @@ class syntax:
 
 
 # base datamap class
+@dataclass_transform()  # tells type checkers what classes based on it accept
 @dataclass
 class DataMap:
     '''
@@ -42,48 +58,64 @@ class DataMap:
     __recursive__: ClassVar[bool] = False
     __max_depth__: ClassVar[int] = 10
 
+    if TYPE_CHECKING:
+        raw: ClassVar[Any]  # the YAML of a loaded config; not a field
+
     def _get_config_editor(self):
         editor = getattr(self, '_config_editor', None)
         if editor is None:
             raise TypeError('Config editing methods are only available on loaded config datamaps')
         return editor
 
-    def updateKey(self, path, value):
+    def updateKey(self, path: str, value: Any) -> Any:
         return self._get_config_editor().update_key(path, value)
 
-    def addKey(self, path, value, *, comment=None, blank_lines_before=0, blank_lines_after=0):
+    def addKey(
+        self, path: str, value: Any, *, comment: Optional[str] = None,
+        blank_lines_before: int = 0, blank_lines_after: int = 0,
+    ) -> Any:
         return self._get_config_editor().add_key(
             path, value, comment, blank_lines_before, blank_lines_after
         )
 
     def insertKey(
-        self, path, value, *, before=None, after=None, comment=None,
-        blank_lines_before=0, blank_lines_after=0,
-    ):
+        self, path: str, value: Any, *, before: Optional[str] = None, after: Optional[str] = None,
+        comment: Optional[str] = None, blank_lines_before: int = 0, blank_lines_after: int = 0,
+    ) -> Any:
         return self._get_config_editor().insert_key(
             path, value, before, after, comment, blank_lines_before, blank_lines_after
         )
 
-    def removeKey(self, path):
+    def moveKey(self, path: str, new_path: str) -> None:
+        '''Move or rename a key together with its value and comments.'''
+        return self._get_config_editor().move_key(path, new_path)
+
+    def hasKey(self, path: str) -> bool:
+        '''Whether the config has a key, also if no field is declared for it.'''
+        return self._get_config_editor()._exists(path)
+
+    def removeKey(self, path: str) -> Any:
         return self._get_config_editor().remove_key(path)
 
-    def addComment(self, path, text, *, blank_lines_before=0, blank_lines_after=0):
+    def addComment(
+        self, path: str, text: str, *, blank_lines_before: int = 0, blank_lines_after: int = 0,
+    ) -> None:
         return self._get_config_editor().add_comment(
             path, text, blank_lines_before, blank_lines_after
         )
 
     def insertComment(
-        self, text, *, before=None, after=None,
-        blank_lines_before=0, blank_lines_after=0,
-    ):
+        self, text: str, *, before: Optional[str] = None, after: Optional[str] = None,
+        blank_lines_before: int = 0, blank_lines_after: int = 0,
+    ) -> None:
         return self._get_config_editor().insert_comment(
             text, before, after, blank_lines_before, blank_lines_after
         )
 
-    def removeComment(self, path, text=None):
+    def removeComment(self, path: str, text: Optional[str] = None) -> None:
         return self._get_config_editor().remove_comment(path, text)
 
-    def save(self, *, overwrite=False):
+    def save(self, *, overwrite: bool = False) -> str:
         '''
         Check and write the config file.
 
@@ -92,11 +124,26 @@ class DataMap:
         '''
         return self._get_config_editor().save(overwrite)
 
-    def reload(self):
+    def reload(self) -> None:
         '''Read the config file again. Unsaved changes are discarded.'''
         self._get_config_editor().reload()
 
-    def as_map(self):
+    def watch(
+        self, on_change: Optional[Callable[[Any], Any]] = None,
+        on_error: Optional[Callable[[Exception], Any]] = None, *, interval: float = 1.0,
+    ) -> 'ConfigWatcher':
+        '''
+        Reload the config whenever somebody else changes the file.
+
+        on_change(config) is called after a reload, on_error(error) if the file is
+        invalid; the current values then stay. Both run in the watching thread.
+        Returns a ConfigWatcher; call its stop() to end it.
+        '''
+        from .watcher import ConfigWatcher
+        self._get_config_editor()
+        return ConfigWatcher(self, on_change, on_error, interval)
+
+    def as_map(self) -> Dict[str, Any]:
         '''
         Convert datamap fields into a dictionary, without private (_name) ones.
         If mode='dynamic', evaluate provider functions.
@@ -114,6 +161,11 @@ class DataMap:
 
             val = getattr(self, f.name)
 
+            if self.__mode__ == 'config':
+                if isinstance(f.default, Key) and f.default.secret:
+                    continue
+                val = to_plain(val)
+
             # dynamic provider support
             if self.__mode__ == 'dynamic':
                 if isinstance(providers, dict) and f.name in providers:
@@ -128,6 +180,8 @@ class DataMap:
             for name, obj in vars(cls).items():
                 if name == 'fallbacks' and self.__mode__ == 'config':
                     continue  # values for loadConfig(), not keys
+                if self.__mode__ == 'config' and is_dataclass(obj):
+                    continue  # the type of a section
                 if isinstance(obj, type) and not name.startswith('_'):
                     result[name] = self._class_to_dict(obj)
 
@@ -155,14 +209,20 @@ class DataMap:
         return out
 
 
-def lazy(method):
+def lazy(method=None, *, handles_missing=False):
     '''
     Let a method of a callable map decide which arguments are evaluated.
 
     Every argument arrives as a function: call it to get the value. It raises
     MissingKeyError if the argument refers to a key that does not exist.
+
+    handles_missing: the method deals with that error, so MapResolver.check() does
+    not report missing keys in its arguments.
     '''
+    if method is None:
+        return partial(lazy, handles_missing=handles_missing)
     method.__lazy__ = True
+    method.__handles_missing__ = handles_missing
     return method
 
 
@@ -182,7 +242,7 @@ def _rebind_super(namespace, old_cls, new_cls):
                     cell.cell_contents = new_cls
 
 
-def datamap(
+def _datamap(
     _cls=None, *, syntax=None, mode=None, missing_key=None,
     recursive=None, max_depth=None, namespace=None,
 ):
@@ -202,6 +262,9 @@ def datamap(
             __max_depth__=max_depth or 10,
         )
 
+        if mode == 'config':
+            class_namespace.setdefault('__repr__', safe_repr)
+
         bases = tuple(base for base in cls.__bases__ if base is not object)
         if not issubclass(cls, DataMap):
             bases += (DataMap,)
@@ -216,35 +279,44 @@ def datamap(
     return wrap
 
 
-# syntax-bound decorator factories
-class _SyntaxFactory:
-    def __init__(self, syntax_name):
-        self._syntax = syntax_name
+class _Decorator:
+    '''datamap() with some options already chosen.'''
+    def __init__(self, **options):
+        self._options = options
 
-    def __call__(self, _cls=None, **kwargs):
-        return datamap(_cls, syntax=self._syntax, **kwargs)
+    @overload
+    def __call__(self, _cls: Type[T], /) -> Type[T]: ...
 
-    def config(self, _cls=None, **kwargs):
-        return datamap(_cls, syntax=self._syntax, mode='config', **kwargs)
+    @overload
+    def __call__(
+        self, _cls: None = None, /, *, syntax: Optional[str] = ..., mode: Optional[str] = ...,
+        missing_key: Optional[str] = ..., recursive: Optional[bool] = ...,
+        max_depth: Optional[int] = ..., namespace: Optional[str] = ...,
+    ) -> Callable[[Type[T]], Type[T]]: ...
 
-    def dynamic(self, _cls=None, **kwargs):
-        return datamap(_cls, syntax=self._syntax, mode='dynamic', **kwargs)
-
-    def callable(self, _cls=None, **kwargs):
-        return datamap(_cls, syntax=self._syntax, mode='callable', **kwargs)
+    def __call__(self, _cls: Any = None, /, **options: Any) -> Any:
+        return _datamap(_cls, **{**self._options, **options})
 
 
-datamap.braces        = _SyntaxFactory(syntax.braces)
-datamap.dollars       = _SyntaxFactory(syntax.dollars)
-datamap.angles        = _SyntaxFactory(syntax.angles)
-datamap.percents      = _SyntaxFactory(syntax.percents)
-datamap.pipes         = _SyntaxFactory(syntax.pipes)
-datamap.colons        = _SyntaxFactory(syntax.colons)
-datamap.at_tags       = _SyntaxFactory(syntax.at_tags)
+class _SyntaxDecorator(_Decorator):
+    def __init__(self, **options):
+        super().__init__(**options)
+        self.config = _Decorator(**options, mode='config')
+        self.dynamic = _Decorator(**options, mode='dynamic')
+        self.callable = _Decorator(**options, mode='callable')
 
-datamap.paren_dollars = _SyntaxFactory(syntax.paren_dollars)
 
-_any_syntax = _SyntaxFactory(None)
-datamap.config   = _any_syntax.config
-datamap.dynamic  = _any_syntax.dynamic
-datamap.callable = _any_syntax.callable
+class _DataMapDecorator(_SyntaxDecorator):
+    def __init__(self):
+        super().__init__()
+        self.braces        = _SyntaxDecorator(syntax=syntax.braces)
+        self.dollars       = _SyntaxDecorator(syntax=syntax.dollars)
+        self.angles        = _SyntaxDecorator(syntax=syntax.angles)
+        self.percents      = _SyntaxDecorator(syntax=syntax.percents)
+        self.pipes         = _SyntaxDecorator(syntax=syntax.pipes)
+        self.colons        = _SyntaxDecorator(syntax=syntax.colons)
+        self.at_tags       = _SyntaxDecorator(syntax=syntax.at_tags)
+        self.paren_dollars = _SyntaxDecorator(syntax=syntax.paren_dollars)
+
+
+datamap = _DataMapDecorator()

@@ -34,11 +34,12 @@ documentation does not describe.
 | Area | What you can do |
 | --- | --- |
 | **Templates** | Nested keys, list items, eight delimiters (`{{x}}`, `${x}`, `$(x)`, `<x>`, `%x%`, ...), escaping, caching |
-| **Functions** | Fallbacks, conditions, comparisons, text and math, nested in each other |
+| **Functions** | Fallbacks, conditions, comparisons, text, math, dates and durations, nested in each other |
+| **Checking** | Find unknown keys and functions in a template before it is used |
 | **Layers** | Stack maps by priority, override or add maps for a single call |
 | **Datamaps** | Maps as classes: with nested keys, live values, your own functions, or values that are templates |
-| **Ready-made maps** | `logic`, `strings`, `math`, `time`, and colors for terminals and Minecraft |
-| **Config** | YAML files checked against type annotations, with packaged defaults, reloading, and edits that keep comments and formatting |
+| **Ready-made maps** | `logic`, `strings`, `math`, `time`, `dates`, and colors for terminals and Minecraft |
+| **Config** | YAML files checked against type annotations, with packaged defaults, lists of sections, secrets, automatic reloading, upgrades of old files, and edits that keep comments and formatting |
 | **Safety** | Inserted values are never resolved again, so tokens typed by users stay text |
 
 ## Quick tour
@@ -51,12 +52,13 @@ from mapres import datamap
 
 @datamap.braces.callable(namespace='format')
 class Format:
-    def duration(self, seconds):
-        return f'{seconds // 3600}h {seconds % 3600 // 60}m'
+    def bar(self, part, total, size=10):
+        filled = size * part // total
+        return '█' * filled + '░' * (size - filled)
 
 
 resolver.layers.add_layer(Format)
-resolver.res('up {{duration(uptime)}}', uptime=11520)   # 'up 3h 12m'
+resolver.res('{{bar(online, 20)}} {{online}}', online=14)   # '███████░░░ 14'
 ```
 
 ### Time and colors
@@ -81,13 +83,14 @@ server:
 ```python
 from typing import Literal
 
-from mapres import loadConfig
+from mapres import key, loadConfig
 
 
 @datamap.braces.config
 class Config:
     name: str = 'server.name'
     mode: Literal['survival', 'creative'] = 'server.mode'
+    slots: int = key('server.slots', default=20, min=1)
 
 
 config = loadConfig(Config, runtime_path='config.yaml')
@@ -96,6 +99,20 @@ config.mode                        # 'creative'
 config.name = 'Hub'
 config.addKey('server.region', 'EU', comment='EU or US')
 config.save()                      # the user's comments and formatting stay
+```
+
+A broken file is explained in one go, also on the command line with `mapres check`:
+
+```text
+config.yaml has 2 problems:
+  line 3  server.mode: expected one of 'survival', 'creative', got 'hardcore' (str)
+  line 4  server.slots: expected at least 1, got 0 (int)
+```
+
+### Checking templates
+
+```python
+resolver.check('Hi {{server.nmae}}')[0].message   # "unknown key 'server.nmae', did you mean 'server.name'?"
 ```
 
 ### Missing keys

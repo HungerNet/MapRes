@@ -12,9 +12,9 @@ Start here if you are new: [tutorials/](tutorials/README.md), 13 tutorials in th
 
 ## Reference guides
 
-1. [Templates](templates.md): tokens, calls, lookup order, missing keys, errors
-2. [Functions](functions.md): built-in logic, strings, math, time and colors
+1. [Templates](templates.md): tokens, calls, lookup order, missing keys, checking, errors
+2. [Functions](functions.md): built-in logic, strings, math, time, dates and colors
 3. [Datamaps](datamaps.md): maps as classes; dynamic, callable and recursive maps
-4. [Config](config.md): YAML files, field types, editing and saving
+4. [Config](config.md): YAML files, field types, sections, editing and saving, versions, the `mapres check` command
 
 The code on every page runs as part of the test suite.

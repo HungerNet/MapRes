@@ -1,8 +1,24 @@
 run: true
 version: '3-beta.15'
 description: |
-  - `save()` raises the new `ConfigChangedError` instead of undoing changes that somebody else made to the file since it was read. `save(overwrite=True)` replaces the file anyway.
-  - New keys of the packaged defaults are added to the user's file without changing its order or bringing back removed comments
-  - A config section that is left empty uses the packaged defaults instead of failing
-  - `__replace_defaults__` names sections of a config whose keys users can remove, such as a list of commands. Before, removed keys always came back from the packaged defaults.
-  - `save()` does not write the file if nothing changed
+  **Config**
+  - All problems of a file are reported at once, with line numbers and suggestions for misspelled keys. Broken YAML raises `ConfigSyntaxError`.
+  - `key()` describes a field: default, limits, environment variable, secret
+  - Sections with a class of their own, such as `List[Server]`
+  - `__config_version__` and `__migrations__` upgrade old files of users
+  - `config.watch()` reloads the config when the file changes
+  - `moveKey()` and `hasKey()`
+  - `mapres check config.yaml --schema mybot.config:Config` checks a file on the command line
+  - Fixed: replacing a list lost the comment below it
+
+  **Templates**
+  - Math: `add`, `sub`, `mul`, `div`, `percent`
+  - Text: `replace`, `join`, `length`, `truncate`, `pad`, `plural`
+  - `maps.dates` with `duration` and `date`
+  - `resolver.check()` finds unknown keys and functions without resolving the template
+
+  **Changed**
+  - Messages of `ConfigValidationError` end with the file and line
+  - Keys of a config that look like a misspelled field cause a `ConfigWarning`. `__unknown_keys__ = 'ignore'` turns this off.
+
+  MapRes now has type information for editors, mypy and Pyright.

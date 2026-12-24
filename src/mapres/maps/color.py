@@ -1,7 +1,7 @@
-from mapres.datamap import datamap
+from mapres.datamap import DataMap, datamap
 
 @datamap.angles
-class ColorMap:
+class ColorMap(DataMap):
     black: str = '\033[30m'
     dark_blue: str = '\033[34m'
     dark_green: str = '\033[32m'

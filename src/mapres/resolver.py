@@ -1,3 +1,6 @@
+from typing import List
+
+from .checker import Checker, TemplateProblem
 from .tokenizer import DELIMITERS, Tokenizer
 from .parser import Parser
 from .evaluator import Evaluator
@@ -84,6 +87,20 @@ class MapResolver:
         except Exception as exc:
             # wrap any other exception
             raise MapResError(f'Resolver error: {exc}') from exc
+
+    def check(self, text: str, /, *, extra_maps=None, override_maps=None, **ctx) -> List[TemplateProblem]:
+        '''
+        Find unknown keys and functions in a template without rendering it.
+
+        Functions of callable maps are not called. Give the values that res() will get as well, or
+        examples of them. Returns an empty list if nothing is wrong.
+        '''
+        try:
+            node = self._parse(text)
+        except MapResError as exc:
+            return [TemplateProblem(text, str(exc))]
+        layerstack = self._build_layerstack(extra_maps, override_maps)
+        return Checker(layerstack, ctx, syntaxes=self.syntaxes).check(node)
 
     def _parse(self, text: str):
         # Parsing depends only on the text, so a cached template can never go

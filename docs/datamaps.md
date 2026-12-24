@@ -41,6 +41,8 @@ A plain dictionary answers to every delimiter and is never recursive.
 - Datamaps can inherit from each other and from ordinary classes.
 - `as_map()` returns the keys and values as a dictionary.
 - Names that start with `_` are not keys.
+- For type checkers, write `class Server(DataMap)`. mypy and Pyright then know the arguments of
+  `Server(name=...)`.
 
 ## Dynamic maps
 
@@ -88,7 +90,8 @@ resolver.res("{{unless(closed, 'open')}}", closed=False)         # 'open'
 
 - Arguments keep their type. The result is converted to text at the end; `None` prints nothing.
 - `@lazy` passes every argument as a function without parameters. Calling it returns the value, or
-  raises `MissingKeyError`.
+  raises `MissingKeyError`. If the method handles that error, write `@lazy(handles_missing=True)`, so
+  that [`check()`](templates.md#checking-templates) accepts missing keys there.
 - Methods inherited from another callable datamap are functions too. Methods of any other base class,
   and names that start with `_`, cannot be called.
 - A trailing underscore makes Python keywords usable: `def if_` is called as `if(...)`.

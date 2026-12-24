@@ -47,6 +47,9 @@ dev = [
     "pytest",
 ]
 
+[project.scripts]
+mapres = "mapres.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/HungerNet/MapRes"
 Documentation = "https://github.com/HungerNet/MapRes/tree/main/docs"
@@ -55,6 +58,9 @@ Issues = "https://github.com/HungerNet/MapRes/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+mapres = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

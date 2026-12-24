@@ -7,13 +7,20 @@ try:
 except PackageNotFoundError:
     __version__ = '0.0.0'
 
+from .checker import TemplateProblem
 from .resolver import MapResolver, res, rprint, setGlobalMaps
 from .datamap import DataMap, datamap, lazy, syntax
 from .layers import Layer, LayerStack
-from .configloader import loadConfig
-from .exceptions import ConfigChangedError, ConfigValidationError, MapResError, MissingKeyError
+from .configloader import ConfigFile, loadConfig
+from .exceptions import (
+    ConfigChangedError, ConfigError, ConfigSyntaxError, ConfigValidationError, ConfigWarning,
+    MapResError, MissingKeyError,
+)
+from .schema import key
+from .watcher import ConfigWatcher
 
 # maps
+from .maps.dates import DateMap, dates
 from .maps.color import ColorMap, ascii_colors, mc_colors, strip_colors
 from .maps.logic import LogicMap, logic
 from .maps.math import MathMap, math
@@ -40,6 +47,10 @@ maps = SimpleNamespace(
     MathMap = MathMap,
     math = math,
 
+    # dates
+    DateMap = DateMap,
+    dates = dates,
+
     # time
     TimeMap = TimeMap,
     time = time,
@@ -52,6 +63,7 @@ utils = SimpleNamespace(
 __all__ = [
     # core modules
     'MapResolver',
+    'TemplateProblem',
     'res',
     'DataMap',
     'datamap',
@@ -61,8 +73,14 @@ __all__ = [
     'LayerStack',
     'setGlobalMaps',
     'loadConfig',
+    'key',
+    'ConfigFile',
+    'ConfigWatcher',
+    'ConfigError',
     'ConfigChangedError',
+    'ConfigSyntaxError',
     'ConfigValidationError',
+    'ConfigWarning',
     'MapResError',
     'MissingKeyError',
 
@@ -80,6 +98,8 @@ __all__ = [
     'logic',
     'MathMap',
     'math',
+    'DateMap',
+    'dates',
     'TimeMap',
     'time',
 

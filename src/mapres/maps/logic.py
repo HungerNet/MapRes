@@ -39,7 +39,7 @@ def _is_equal(left, right):
 class LogicMap:
     '''Fallbacks, conditions and comparisons for callable templates.'''
 
-    @lazy
+    @lazy(handles_missing=True)
     def default(self, *values):
         '''The first value that exists and is not null.'''
         if not values:
@@ -58,7 +58,7 @@ class LogicMap:
             raise missing
         return None
 
-    @lazy
+    @lazy(handles_missing=True)
     def exists(self, value):
         '''Whether a key exists and is not null.'''
         try:

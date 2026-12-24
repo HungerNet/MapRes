@@ -79,6 +79,7 @@ Calls never evaluate Python.
 | --- | --- |
 | `res(text, **values)` | resolves a template |
 | `res(text, override_maps=..., extra_maps=...)` | adds maps before or after all layers for one call |
+| `check(text, **values)` | finds mistakes without resolving, see [below](#checking-templates) |
 | `layers.add_layer(maps, priority=0)` | adds a map or a list of maps |
 
 ### Lookup order
@@ -123,12 +124,36 @@ resolved. The first map in lookup order that declares it decides for the whole t
 
 For a single token, use [`default()`](functions.md#logic).
 
+## Checking templates
+
+`check()` looks for unknown keys and functions and for wrong arguments, without rendering the
+template. Use it when a user saves one:
+
+```python
+problems = resolver.check('Hi {{user.nmae}}, {{uper(user.name)}}')
+str(problems[0])      # "{{user.nmae}}: unknown key 'user.nmae', did you mean 'user.name'?"
+problems[1].token     # '{{uper(user.name)}}'
+problems[1].message   # "unknown function 'uper', did you mean 'upper'?"
+
+resolver.check('Hi {{user.name}}')    # []
+```
+
+- It takes the same arguments as `res()`. Pass values that are only known later as examples, such as
+  `check(text, player='Alex')`, or their keys are reported as unknown.
+- Every problem is found, also in branches that `if()` would skip, and in the values of recursive maps.
+- Keys inside `default()` and `exists()` may be missing. For your own functions, see
+  [`@lazy`](datamaps.md#callable-maps).
+- Functions are not called, so it cannot tell whether a value suits a function, such as
+  `round('abc')`. Providers of dynamic maps do run.
+
 ## Errors
 
 | Error | When |
 | --- | --- |
 | `MissingKeyError` | a key or function does not exist; has `.key` and `.token` |
 | `ConfigValidationError` | a [config](config.md) value is missing or has the wrong type |
+| `ConfigSyntaxError` | a config file is not valid YAML |
+| `ConfigChangedError` | a config file was changed by somebody else before `save()` |
 | `MapResError` | base class of all errors, also raised for errors inside functions and for loops |
 
 ```python

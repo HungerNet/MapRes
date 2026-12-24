@@ -9,7 +9,7 @@ server owner understands.
 
 ```text
 ok: Mode.CREATIVE, world in worlds/main, ops: Alex, Sam
-bad config: Invalid configuration at 'server.mode': expected one of 'survival', 'creative', got 'hardcore' (str)
+bad config: Invalid configuration at 'server.mode': expected one of 'survival', 'creative', got 'hardcore' (str) (broken.yaml, line 2)
 ```
 
 ## Step 1: pick types
@@ -122,7 +122,10 @@ for path in ('config.yaml', 'broken.yaml'):
 | `Union[X, Y]` | the type that already fits, else the first one that can be converted |
 
 - **Quotes decide in a `Union`.** With `Union[int, str]`, `'0123'` stays text and `123` is a number.
-- `ConfigValidationError` has `path`, `expected` and `actual` for your own messages.
+- Everything that is wrong is reported at once. `ConfigValidationError.problems` has one error for
+  each problem, with `path`, `expected`, `actual` and `line` for your own messages.
+- Limits such as a lowest and highest number, default values and lists of sections are described in
+  [Config](../../config.md#more-about-a-field-key).
 - In templates an `Enum` prints its value: `{{server.mode}}` is `creative`.
 - The same check runs when your program changes a value, which comes next.
 
