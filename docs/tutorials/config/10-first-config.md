@@ -53,7 +53,19 @@ config.channel      # None
 ```
 
 `Optional` fields may be missing. Every other field is required, and a missing one raises
-`ConfigValidationError` with its path.
+`ConfigValidationError` with its path. `key()` gives a field a default value instead:
+
+```python
+from mapres import key
+
+
+@datamap.braces.config
+class WithDefault:
+    slots: int = key('server.slots', default=20)
+
+
+loadConfig(WithDefault, runtime_path='config.yaml').slots   # 20
+```
 
 ## Step 3: use it in templates
 
@@ -114,7 +126,10 @@ config.yaml (runtime) ──┘   the runtime file wins
 - **You can ship a default file** with your package. Set `__default_config_path__` on the
   class and MapRes copies it to the runtime path on the first start. After an update, keys
   that are new in the default are added while the user's own values, order and comments stay.
-- **You can give fallback values in code** with a nested class: `class fallbacks: port = 25565`.
+- **Defaults of `key()` stay in your code.** They are not written to the file, so you can change them
+  with the next version.
+- **Secrets do not have to be in the file.** `key('bot.token', env='BOT_TOKEN', secret=True)` reads an
+  environment variable first, and keeps the value out of templates and error messages.
 - `config.raw` reads the file's values without conversion, also for keys without a field:
   `config.raw.get('server.host')`.
 - Files are read as UTF-8, so `§` and emoji are fine.

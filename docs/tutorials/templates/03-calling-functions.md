@@ -4,12 +4,12 @@ This builds on [02](02-maps-and-layers.md): you can load ready-made maps.
 
 ## What you will build
 
-A performance line that rounds and formats raw measurements in the template, so your code
+A performance line that calculates, rounds and formats raw measurements in the template, so your code
 only has to deliver the numbers.
 
 ```text
-SURVIVAL  TPS 19.6  MSPT 12.35  RAM 47%
-LOBBY  TPS 20  MSPT 3.1  RAM 9%
+SURVIVAL  TPS 19.6  MSPT 12.35  RAM 47%  up 3h 12m
+LOBBY  TPS 20  MSPT 3.1  RAM 9%  up 45m
 ```
 
 ## Step 1: call a function
@@ -46,22 +46,36 @@ resolver.res("{{upper('hi {{name}}')}}")               # 'HI SMP'
 An inner call needs no delimiters of its own. Inside a quoted string it does, because
 everything there is text except tokens written in the call's own delimiter.
 
+## Step 4: calculate and count
+
+```python
+resolver.layers.add_layer([maps.dates(), {'players': ['Alex', 'Sam'], 'slots': 20}])
+
+resolver.res('{{percent(length(players), slots)}}% full')       # '10% full'
+resolver.res("{{length(players)}} {{plural(length(players), 'player')}}: {{join(players)}}")   # '2 players: Alex, Sam'
+resolver.res('up {{duration(11520)}}')                          # 'up 3h 12m'
+```
+
+`maps.dates()` has functions for durations and dates. Dates are shown in the time zone of the system,
+or in one you choose: `maps.dates('Europe/Berlin')`.
+
 ## Complete program
 
 ```python
 from mapres import MapResolver, maps
 
 SAMPLES = [
-    {'name': 'survival', 'tps': '19.5612', 'mspt': 12.3456, 'ram': {'used': 3850, 'percent': 46.99}},
-    {'name': 'lobby', 'tps': '20.0', 'mspt': 3.1, 'ram': {'used': 380, 'percent': 9.2}},
+    {'name': 'survival', 'tps': '19.5612', 'mspt': 12.3456, 'ram': {'used': 3850, 'total': 8192}, 'uptime': 11520},
+    {'name': 'lobby', 'tps': '20.0', 'mspt': 3.1, 'ram': {'used': 380, 'total': 4096}, 'uptime': 2700},
 ]
 LINE = (
     '{{upper(name)}}  TPS {{round(tps, 1, trim_zeros=True)}}  '
-    'MSPT {{round(mspt, 2, trim_zeros=True)}}  RAM {{round(ram.percent)}}%'
+    'MSPT {{round(mspt, 2, trim_zeros=True)}}  RAM {{percent(ram.used, ram.total)}}%  '
+    'up {{duration(uptime)}}'
 )
 
 resolver = MapResolver()
-resolver.layers.add_layer([maps.strings, maps.math])
+resolver.layers.add_layer([maps.strings, maps.math, maps.dates()])
 
 for sample in SAMPLES:
     print(resolver.res(LINE, **sample))

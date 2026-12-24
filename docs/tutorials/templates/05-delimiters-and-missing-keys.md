@@ -66,6 +66,19 @@ resolver.res('{{greeting}} {{nobody}}')   # 'Hello {{nobody}}'
 
 `Messages` is a **datamap**, a map written as a class. Track 2 is about them.
 
+## Step 4: check a template first
+
+When somebody else writes the template, look for mistakes before you use it:
+
+```python
+problems = resolver.check('{{greting}} {{player}}', player='Alex')
+str(problems[0])    # "{{greting}}: unknown key 'greting', did you mean 'greeting'?"
+len(problems)       # 1
+```
+
+`check()` takes the same arguments as `res()`. It also finds unknown functions, and does so whatever
+`missing_key` says.
+
 ## Complete program
 
 ```python

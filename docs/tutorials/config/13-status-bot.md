@@ -5,7 +5,7 @@ This brings together every track: templates (01–05), datamaps (06–09) and co
 ## What you will build
 
 A status bot whose texts all live in a config file. The owner can rewrite them, with
-functions and conditions, and reload them while the bot is running.
+functions and conditions, and the running bot picks up the changes by itself.
 
 ```text
 [12:34:56] SMP is online with 1 player: Alex
@@ -57,21 +57,39 @@ config.reload()
 `reload()` reads the file again **into the same object**. The resolver holds that object, so
 it uses the new texts at once. An invalid file raises an error and the bot keeps its old texts.
 
+`watch()` does this by itself whenever the file changes:
+
+```python
+watcher = config.watch(on_change=lambda config: print('new texts'))
+watcher.stop()
+```
+
+## Step 3: check the texts
+
+A typo in a text is not an error of the file. `check()` finds it before the text is posted:
+
+```python
+config.status = '{{prefix}} is {{onlin}}'
+[problem.message for problem in resolver.check('{{status}}', online=True)]   # ["unknown key 'onlin', did you mean 'online'?"]
+```
+
 ## Complete program
 
 `bot.yaml`:
 
 ```yaml
-# Texts of the bot. Available: name, online, players, slots
+# Texts of the bot. Available: name, online, count, players, slots
 name: SMP
 prefix: '[%hh%:%mm%:%ss%] {{name}}'
-status: "{{prefix}} is {{if(online, 'online with {{plural(players)}}', 'offline')}}"
+status: "{{prefix}} is {{if(online, 'online with {{count}} {{plural(count, 'player')}}: {{join(players)}}', 'offline')}}"
 ```
 
 `bot.py`:
 
 ```python
-from mapres import ConfigValidationError, MapResolver, datamap, loadConfig, maps
+from threading import Event
+
+from mapres import MapResolver, datamap, loadConfig, maps
 
 
 @datamap.braces.config(recursive=True)
@@ -81,56 +99,53 @@ class Config:
     status: str = 'status'
 
 
-@datamap.braces.callable
-class BotFunctions:
-    def plural(self, players):
-        return f'{len(players)} player{"" if len(players) == 1 else "s"}: {", ".join(players)}'
-
-    def count(self, items):
-        return len(items)
-
-
 class Bot:
     def __init__(self, path):
         self.config = loadConfig(Config, runtime_path=path)
         self.resolver = MapResolver(syntaxes=['braces', 'percents'])
-        self.resolver.layers.add_layer([self.config, BotFunctions, maps.logic, maps.time()])
+        self.resolver.layers.add_layer([self.config, maps.logic, maps.strings, maps.time()])
+        self.changed = Event()
+        self.watcher = self.config.watch(self.on_change, self.on_error, interval=0.2)
 
-    def post(self, **state):
+    def post(self, online, players, slots=20):
+        state = {'online': online, 'players': players, 'count': len(players), 'slots': slots}
         print(self.resolver.res('{{status}}', **state))      # send to a chat channel instead
 
-    def reload(self):
-        try:
-            self.config.reload()
-        except ConfigValidationError as e:
-            print(f'keeping the old texts: {e}')
+    def on_change(self, config):
+        for problem in self.resolver.check('{{status}}', online=True, players=[], count=0, slots=0):
+            print(f'mistake in the texts: {problem.message}')
+        self.changed.set()
+
+    def on_error(self, error):
+        print(f'keeping the old texts: {error}')
 
 
 bot = Bot('bot.yaml')
-bot.post(online=True, players=['Alex'], slots=20)
-bot.post(online=False, players=[], slots=20)
+bot.post(online=True, players=['Alex'])
+bot.post(online=False, players=[])
 
 # the owner edits the file; here the bot does it
 print('-- config changed --')
 editor = loadConfig(Config, runtime_path='bot.yaml')
-editor.status = "{{prefix}}: {{if(online, 'online ({{count(players)}}/{{slots}})', 'offline')}}"
+editor.status = "{{prefix}}: {{if(online, 'online ({{count}}/{{slots}})', 'offline')}}"
 editor.save()
 
-bot.reload()
-bot.post(online=True, players=['Alex'], slots=20)
+bot.changed.wait(timeout=10)      # a real bot just keeps running
+bot.post(online=True, players=['Alex'])
+bot.watcher.stop()
 ```
 
 ## How it works
 
 ```
 bot.yaml ─► Config (recursive) ──┐
-            BotFunctions, logic ─┼─► MapResolver ─► '{{status}}' ─► chat message
+            logic, strings ──────┼─► MapResolver ─► '{{status}}' ─► chat message
             time ────────────────┤
             online, players ─────┘ keyword arguments: inserted as text
 ```
 
-- **Your code knows one token, `{{status}}`.** What it says is up to the config, and your
-  functions are its vocabulary.
+- **Your code knows one token, `{{status}}`.** What it says is up to the config, and the
+  functions you load are its vocabulary. Add your own with a [callable map](../datamaps/08-callable-maps.md).
 - **Player names stay harmless.** They arrive as keyword arguments, so a player called
   `{{prefix}}` is just a strange name.
 - **The edit keeps the owner's comment** at the top of the file, because the bot saves
@@ -142,4 +157,5 @@ bot.yaml ─► Config (recursive) ──┐
 
 - Reference: [Templates](../../templates.md), [Functions](../../functions.md),
   [Datamaps](../../datamaps.md), [Config](../../config.md).
-- Call `bot.reload()` from a chat command, or when the file's modification time changes.
+- `on_change` runs in a background thread. In an `asyncio` bot, pass work on with
+  `loop.call_soon_threadsafe()`.

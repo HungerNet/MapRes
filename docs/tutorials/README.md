@@ -23,9 +23,9 @@ Fill text with data. Dictionaries are all you need.
 | --- | --- | --- | --- |
 | 01 | [First template](templates/01-first-template.md) | a welcome message | `res()`, `MapResolver`, nested keys, list items |
 | 02 | [Maps and layers](templates/02-maps-and-layers.md) | a message catalog with overrides | priorities, `override_maps`, `extra_maps`, colors |
-| 03 | [Calling functions](templates/03-calling-functions.md) | a performance line | `maps.strings`, `maps.math`, keywords, nested calls |
+| 03 | [Calling functions](templates/03-calling-functions.md) | a performance line | `maps.strings`, `maps.math`, `maps.dates`, keywords, nested calls |
 | 04 | [Fallbacks and conditions](templates/04-fallbacks-and-conditions.md) | a status line that copes with missing data | `maps.logic`: `default()`, `if()`, comparisons |
-| 05 | [Delimiters and missing keys](templates/05-delimiters-and-missing-keys.md) | a chat formatter for untrusted text | `syntaxes`, escaping, `missing_key` |
+| 05 | [Delimiters and missing keys](templates/05-delimiters-and-missing-keys.md) | a chat formatter for untrusted text | `syntaxes`, escaping, `missing_key`, `check()` |
 
 ## Track 2: datamaps
 
@@ -44,10 +44,10 @@ Load the same maps from YAML files that people edit.
 
 | # | Tutorial | You build | You learn |
 | --- | --- | --- | --- |
-| 10 | [First config](config/10-first-config.md) | a bot with a settings file | `loadConfig()`, YAML paths, optional values |
-| 11 | [Validating values](config/11-validating-values.md) | a config checker | field types, `Enum`, `Literal`, `ConfigValidationError` |
-| 12 | [Editing and saving](config/12-editing-and-saving.md) | a config migration | `insertKey()`, `removeKey()`, comments, `save()` |
-| 13 | [Capstone: status bot](config/13-status-bot.md) | a bot with editable, reloadable texts | every track together |
+| 10 | [First config](config/10-first-config.md) | a bot with a settings file | `loadConfig()`, YAML paths, optional and default values |
+| 11 | [Validating values](config/11-validating-values.md) | a config checker | field types, limits, sections, `ConfigError` |
+| 12 | [Editing and saving](config/12-editing-and-saving.md) | a config that upgrades itself | `insertKey()`, `moveKey()`, comments, `save()`, versions |
+| 13 | [Capstone: status bot](config/13-status-bot.md) | a bot with editable, reloadable texts | every track together, `watch()` |
 
 ## Conventions used in the tutorials
 
